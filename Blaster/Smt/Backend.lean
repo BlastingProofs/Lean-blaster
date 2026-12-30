@@ -78,7 +78,10 @@ private def findZ3 : IO (String × Array String) := do
   for (cmd, initialArgs) in candidates do
     let label := String.intercalate " " (cmd :: initialArgs.toList)
     try
-      let (status, _) ← probeVersion cmd (initialArgs.push "-version")
+      let child ← IO.Process.spawn {
+        cmd, args := initialArgs.push "-version", stdin := .null, stdout := .null, stderr := .null
+      }
+      let status ← child.wait
       if status == 0 then return (cmd, initialArgs ++ #["-in", "-smt2"])
       failures := failures.push s!"Candidate '{label}': exit code {status}"
     catch e =>
