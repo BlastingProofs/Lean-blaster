@@ -29,11 +29,19 @@ def check_trace(events):
     answers = collections.Counter()
     scopes = set()
     commands = 0
+    active = collections.Counter()
     with events.open(encoding="utf-8") as rows:
         for record in map(json.loads, rows):
             phase, value = record["phase"], record["data"]
             if record["backend"] != "keel" or phase == "rejected":
                 raise RuntimeError("Unexpected solver or rejected input")
+            # Each module is compiled in its own Lean process. Tactics run
+            # inside term elaboration and do not use the command scheduler.
+            if record["scope"] in {"blaster", "bmc", "kind"}:
+                module = record["module"]
+                active[module] += (phase == "command_start") - (phase == "command")
+                if not 0 <= active[module] <= 4:
+                    raise RuntimeError(f"Unexpected concurrent command count in {module}")
             if phase == "solver":
                 if value not in {"sat", "unsat", "unknown"}:
                     raise RuntimeError(f"Bad response at {record['module']}:{record['line']}")
@@ -46,6 +54,8 @@ def check_trace(events):
                     raise RuntimeError(f"Unexpected unknown at {record['module']}:{record['line']}")
             if phase == "command":
                 commands += 1
+    if any(active.values()):
+        raise RuntimeError("Unfinished asynchronous commands")
     if not {"blaster", "tactic", "bmc", "kind"} <= scopes or not all(answers[k] for k in ("sat", "unsat")):
         raise RuntimeError("Incomplete real solver coverage")
     print(f"Keel integration: {commands} calls, {dict(answers)}", flush=True)

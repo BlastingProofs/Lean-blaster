@@ -161,6 +161,21 @@ def timeValidation [MonadLiftT IO m] [MonadFinally m]
     liftM (finishValidation moduleName sOpts started
       (if outcome.isSome then "completed" else "exception"))
 
+-- Lean may start more workers whenever tasks block on subprocess I/O. Bound
+-- asynchronous command elaboration per process, including solver startup.
+-- Each slot stores only a completion signal, never a previous snapshot.
+private initialize commandSlots : Std.Mutex (Array (Task Unit)) ←
+  Std.Mutex.new (Array.replicate 4 (Task.pure ()))
+
+private def enqueueCommand {α : Type} (act : BaseIO α) : BaseIO (Task α) :=
+  commandSlots.atomically do
+    let slots ← get
+    -- Schedule a continuation instead of blocking a worker while queued.
+    let task ← BaseIO.mapTask (fun _ => act) slots[0]! (prio := .dedicated)
+    let done := task.map (sync := true) (fun _ => ())
+    set ((slots.extract 1 slots.size).push done)
+    return task
+
 def commandInvoker (f : BlasterOptions → Syntax → TermElabM Unit) : CommandElab := fun stx => do
   let some cancelTk := (← read).cancelTk? | unreachable!
   let started ← IO.monoNanosNow
@@ -188,7 +203,7 @@ def commandInvoker (f : BlasterOptions → Syntax → TermElabM Unit) : CommandE
       -- to zero will still be required. Unless, we have a new implementation for these functions.
         withTheReader Core.Context (fun ctx => { ctx with maxHeartbeats := 0, maxRecDepth := 0 }) $
           withRef stx[2] $ f sOpts tr
-  let task ← BaseIO.asTask (prio := Task.Priority.dedicated) (act ())
+  let task ← enqueueCommand (act ())
   logSnapshotTask { stx? := some stx[2], task, cancelTk? := cancelTk }
 
 

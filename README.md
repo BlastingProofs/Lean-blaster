@@ -80,6 +80,10 @@ import Blaster
 #blaster (timeout: 5) [∀ (x y : Int), x ≤ y → x - 1 < y]
 ```
 
+Each Lean process schedules up to four asynchronous `#blaster`, `#bmc` or
+`#kind` commands at a time. Queueing precedes the solver timeout. The
+`by blaster` tactic runs within the surrounding term elaboration.
+
 ### Migration from the two-solver version
 
 - Remove `(solver: z3)`. Any solver name other than `keel` is an error.
