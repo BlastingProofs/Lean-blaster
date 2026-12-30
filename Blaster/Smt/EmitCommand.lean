@@ -5,17 +5,16 @@ open Blaster.Optimize
 
 namespace Blaster.Smt
 
-@[always_inline, inline]
-def getProcStdIn : TranslateEnvT (IO.FS.Handle) := do
-  let some p := (← get).smtEnv.smtProc |
-    throwEnvError "getProcStdIn: Undefined solver instance !!!"
-  return p.stdin
+private structure Output where
+  parts : IO.Ref (Array String)
 
-@[always_inline, inline]
-def getProcStdOut : TranslateEnvT (IO.FS.Handle) := do
-  let some p := (← get).smtEnv.smtProc |
-    throwEnvError "getProcStdOut: Undefined solver instance !!!"
-  return p.stdout
+private def Output.putStr (out : Output) (text : String) : IO Unit :=
+  out.parts.modify (·.push text)
+
+private def Output.putStrLn (out : Output) (line : String) : IO Unit :=
+  out.putStr (line ++ "\n")
+
+private abbrev EmitM := ReaderT Output TranslateEnvT
 
 def updateSymbolCache (s : SmtSymbol) (rep : String) : TranslateEnvT Unit := do
   modify (fun env => { env with smtEnv.symbolStrCache :=
@@ -31,18 +30,18 @@ def withSymbolCache (s : SmtSymbol) : TranslateEnvT String := do
      return rep
 
 
-def SmtSymbol.emit (s : SmtSymbol) : TranslateEnvT Unit := do
-  let h ← getProcStdIn
+def SmtSymbol.emit (s : SmtSymbol) : EmitM Unit := do
+  let h ← read
   h.putStr (← withSymbolCache s)
 
-def SmtIndex.emit (si : SmtIndex) : TranslateEnvT Unit := do
-  let h ← getProcStdIn
+def SmtIndex.emit (si : SmtIndex) : EmitM Unit := do
+  let h ← read
   match si with
   | .NumeralIndex n => h.putStr s!"{n}"
   | .SymbolIndex s => s.emit
 
-partial def SortExpr.emit (e : SortExpr) : TranslateEnvT Unit := do
-  let h ← getProcStdIn
+partial def SortExpr.emit (e : SortExpr) : EmitM Unit := do
+  let h ← read
   match e with
   | .SymbolSort nm => nm.emit
   | .IndexSort nm ps =>
@@ -62,8 +61,8 @@ partial def SortExpr.emit (e : SortExpr) : TranslateEnvT Unit := do
          a.emit) ps
        h.putStr ")"
 
-def SortedVars.emit (sv : SortedVars) : TranslateEnvT Unit := do
-  let h ← getProcStdIn
+def SortedVars.emit (sv : SortedVars) : EmitM Unit := do
+  let h ← read
   Array.forM
     (λ a => do
         h.putStr "("
@@ -73,11 +72,11 @@ def SortedVars.emit (sv : SortedVars) : TranslateEnvT Unit := do
         h.putStr ")"
     ) sv
 
-def SmtQualifiedIdent.emit (id : SmtQualifiedIdent) : TranslateEnvT Unit := do
+def SmtQualifiedIdent.emit (id : SmtQualifiedIdent) : EmitM Unit := do
   match id with
   | .SimpleIdent nm => nm.emit
   | .QualifiedIdent nm t =>
-       let h ← getProcStdIn
+       let h ← read
        h.putStr "(as "
        nm.emit
        h.putStr " "
@@ -86,16 +85,16 @@ def SmtQualifiedIdent.emit (id : SmtQualifiedIdent) : TranslateEnvT Unit := do
 
 
 mutual
-partial def ArraySmtTerm.emit (terms : Array SmtTerm) : TranslateEnvT Unit := do
-   let h ← getProcStdIn
+partial def ArraySmtTerm.emit (terms : Array SmtTerm) : EmitM Unit := do
+   let h ← read
    Array.forM
      (λ a => do
        h.putStr " "
        a.emit
      ) terms
 
-partial def SmtAttribute.emit (a : SmtAttribute) : TranslateEnvT Unit := do
-  let h ← getProcStdIn
+partial def SmtAttribute.emit (a : SmtAttribute) : EmitM Unit := do
+  let h ← read
   match a with
   | .Named n =>
         h.putStr ":named "
@@ -108,8 +107,8 @@ partial def SmtAttribute.emit (a : SmtAttribute) : TranslateEnvT Unit := do
          h.putStr ":qid "
          n.emit
 
-partial def SmtTerm.emit (e : SmtTerm) : TranslateEnvT Unit := do
-   let h ← getProcStdIn
+partial def SmtTerm.emit (e : SmtTerm) : EmitM Unit := do
+   let h ← read
    match e with
    | .NumTerm v => h.putStr s!"{v}"
    | .BoolTerm b => if b then h.putStr "true" else h.putStr "false"
@@ -168,8 +167,8 @@ partial def SmtTerm.emit (e : SmtTerm) : TranslateEnvT Unit := do
 end
 
 
-def SmtSelector.emit (s : SmtSelector) : TranslateEnvT Unit := do
-  let h ← getProcStdIn
+def SmtSelector.emit (s : SmtSelector) : EmitM Unit := do
+  let h ← read
   h.putStr "("
   s.1.emit
   h.putStr " "
@@ -177,8 +176,8 @@ def SmtSelector.emit (s : SmtSelector) : TranslateEnvT Unit := do
   h.putStr ")"
 
 
-def SmtConstructorDecl.emit (decl : SmtConstructorDecl) : TranslateEnvT Unit := do
-  let h ← getProcStdIn
+def SmtConstructorDecl.emit (decl : SmtConstructorDecl) : EmitM Unit := do
+  let h ← read
   h.putStr "("
   decl.1.emit
   h.putStr " "
@@ -186,7 +185,7 @@ def SmtConstructorDecl.emit (decl : SmtConstructorDecl) : TranslateEnvT Unit := 
   h.putStr ")\n"
 
   where
-    selectorsEmit (h : IO.FS.Handle) (sels : Option (Array SmtSelector)) : TranslateEnvT Unit := do
+    selectorsEmit (h : Output) (sels : Option (Array SmtSelector)) : EmitM Unit := do
      match sels with
      | none => pure ()
      | some sel =>
@@ -196,8 +195,8 @@ def SmtConstructorDecl.emit (decl : SmtConstructorDecl) : TranslateEnvT Unit := 
              a.emit
            ) sel
 
-def SmtDatatypeDecl.emit (d : SmtDatatypeDecl) : TranslateEnvT Unit := do
-  let h ← getProcStdIn
+def SmtDatatypeDecl.emit (d : SmtDatatypeDecl) : EmitM Unit := do
+  let h ← read
   match d.params with
   | none => ctorsEmit h d.ctors
   | some args =>
@@ -212,7 +211,7 @@ def SmtDatatypeDecl.emit (d : SmtDatatypeDecl) : TranslateEnvT Unit := do
       h.putStr ")"
 
   where
-    ctorsEmit (h : IO.FS.Handle) (ctors : Array SmtConstructorDecl) : TranslateEnvT Unit := do
+    ctorsEmit (h : Output) (ctors : Array SmtConstructorDecl) : EmitM Unit := do
       h.putStr "("
       Array.forM
         (λ d => do
@@ -221,15 +220,15 @@ def SmtDatatypeDecl.emit (d : SmtDatatypeDecl) : TranslateEnvT Unit := do
         ) ctors
       h.putStr ")"
 
-def SmtSortDecl.emit (d : SmtSortDecl) : TranslateEnvT Unit := do
-  let h ← getProcStdIn
+def SmtSortDecl.emit (d : SmtSortDecl) : EmitM Unit := do
+  let h ← read
   h.putStr "("
   d.name.emit
   h.putStr s!" {d.arity})"
 
 
-def SmtFunDecl.emit (d : SmtFunDecl) : TranslateEnvT Unit := do
-  let h ← getProcStdIn
+def SmtFunDecl.emit (d : SmtFunDecl) : EmitM Unit := do
+  let h ← read
   h.putStr "("
   d.name.emit
   h.putStr " ("
@@ -239,13 +238,15 @@ def SmtFunDecl.emit (d : SmtFunDecl) : TranslateEnvT Unit := do
   h.putStr ")"
 
 
-def SmtCommand.emit (c : SmtCommand) : TranslateEnvT Unit := do
-  let h ← getProcStdIn
-  emitAux h c
-  h.flush
+/-- Serialize one command with the same spelling used by the solver stream. -/
+def SmtCommand.render (c : SmtCommand) : TranslateEnvT String := do
+  let parts ← IO.mkRef (#[] : Array String)
+  let out : Output := ⟨parts⟩
+  emitAux out c |>.run out
+  return String.join (← parts.get).toList
 
  where
-   sortArgsEmit (h : IO.FS.Handle) (nargs : Option (Array SmtSymbol)) : TranslateEnvT Unit := do
+   sortArgsEmit (h : Output) (nargs : Option (Array SmtSymbol)) : EmitM Unit := do
      match nargs with
      | none => h.putStr "()"
      | some args =>
@@ -257,7 +258,7 @@ def SmtCommand.emit (c : SmtCommand) : TranslateEnvT Unit := do
            ) args
          h.putStr ")"
 
-   emitAux (h : IO.FS.Handle) (c : SmtCommand) : TranslateEnvT Unit := do
+   emitAux (h : Output) (c : SmtCommand) : EmitM Unit := do
      match c with
      | .assertTerm t =>
           h.putStr "(assert "

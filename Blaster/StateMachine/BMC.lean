@@ -47,9 +47,8 @@ partial def bmcStrategy (sm : Expr) : TranslateEnvT Unit := do
               incDepth
               visit (some nextState)
   let smEnv ← getSMTypes smInst
-  -- set backend solver
-  setBlasterProcess
-  discard $ visit none |>.run smEnv
+  withBlasterSolver do
+    discard $ visit none |>.run smEnv
 
   where
     optimizeState (smInst : Expr) (iVar : Expr) (pState : Option Expr) : StateMachineEnvT Expr := do

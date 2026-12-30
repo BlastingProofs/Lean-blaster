@@ -60,16 +60,12 @@ def Translate.main (e : Expr) (logUndetermined := true) : TranslateEnvT (Result 
         if logUndetermined then logResult res
         return (res, optExpr)
       else
-        -- set backend solver
-        setBlasterProcess
-        let st ← profileTask "Translation" $ translateExpr optExpr
-        -- assert negation for check sat
-        profileTask "Submitting Smt Query" $ assertTerm (notSmt st)
-        -- dump smt commands submitted to backend solver when `dumpSmtLib` option is set.
-        logSmtQuery
-        let res ← profileTask "Solve" checkSat
+        let res ← withBlasterSolver do
+          let st ← profileTask "Translation" $ translateExpr optExpr
+          profileTask "Submitting Smt Query" $ assertTerm (notSmt st)
+          logSmtQuery
+          profileTask "Solve" checkSat
         if !isUndeterminedResult res || logUndetermined then logResult res
-        discard $ exitSmt
         return (res, optExpr)
   | res =>
      logResult res
