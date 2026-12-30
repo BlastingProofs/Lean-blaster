@@ -27,7 +27,7 @@ class SolverWorkflowTests(unittest.TestCase):
                 self.assertIn('verify_benchmark_solver.py "$Z3_VERSION"', text)
 
     def test_selected_blasters_release_meets_its_declared_minimum(self):
-        source = (ROOT / "Blaster/Smt/Env.lean").read_text()
+        source = (ROOT / "Blaster/Smt/Backend.lean").read_text()
         minimum = re.search(r'minZ3Version\s*:\s*String\s*:=\s*"([0-9.]+)"', source).group(1)
         selected = re.search(r'tool: blaster,[^\n]*z3_version: "([^"]+)"',
                              self.read("benchmark.yml")).group(1)

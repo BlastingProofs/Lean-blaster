@@ -121,8 +121,8 @@ def logNotInductiveAtDepth : TranslateEnvT Unit := do
   discard $ exitSmt
 
 def logNoCexAtDepth : TranslateEnvT Unit := do
+  discard exitSmt
   logInfoAt (← blankRef) f!"✅ No counterexample up to Depth {← getMaxDepth}"
-  discard $ exitSmt
 
 def logUndeterminedAtDepth : TranslateEnvT Unit := do
   logWarningAt (← blankRef) f!"⚠️ Undetermined at Depth {← getCurrentDepth}"

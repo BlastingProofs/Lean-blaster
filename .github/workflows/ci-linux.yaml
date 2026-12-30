@@ -105,6 +105,9 @@ jobs:
       - name: Execute and Validate Tests
         run: LEAN_NUM_THREADS=5 ./scripts/check_lean_project_compilation.sh Tests
 
+      - name: Check the Keel subprocess protocol
+        run: python3 -m unittest discover -s scripts/tests -p test_keel_backend.py -v
+
       - name: Upload Tests log
         if: failure()
         uses: actions/upload-artifact@v6

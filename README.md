@@ -6,7 +6,7 @@
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Contributions Welcome](https://img.shields.io/badge/contributions-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
-Blaster provides an SMT backend for Z3 proofs. Blaster works by first aggressively optimizing the Lean expression of a theorem, sometimes up to a `True` goal, before sending the remaining goal and context to an SMT solver.
+Blaster supports Z3 and Keel as SMT backends. Blaster first optimizes the Lean expression of a theorem, sometimes up to a `True` goal, before sending the remaining goal and context to the selected solver.
 
 ## Table of Contents
 
@@ -15,6 +15,7 @@ Blaster provides an SMT backend for Z3 proofs. Blaster works by first aggressive
   - [Prerequisites](#prerequisites)
   - [Installing Lean4](#installing-lean4)
   - [Installing Z3](#installing-z3)
+  - [Using Keel](#using-keel)
 - [How to use?](#how-to-use)
   - [Using lakefile.toml](#using-lakefiletoml)
   - [Using lakefile.lean](#using-lakefilelean)
@@ -72,6 +73,34 @@ below explains how to get the right version of Z3 installed and check that
 Lean is using that version.  If you need more help, please see the official
 installation guidelines from the [Z3 GitHub repository](https://github.com/Z3Prover/z3).
 
+### Using Keel
+
+Select `(solver: keel)` for `#blaster`, `by blaster`, `#bmc` or `#kind`.
+Blaster starts a user-provided Keel 2.01 or later 2.x executable in an
+interactive subprocess with `--v2-cycle --interactive`. Set `KEEL_CMD` to the
+executable path, or put `keel` on `PATH`. Set the environment before launching
+your Lean editor if you run the commands there.
+
+```sh
+KEEL_CMD=/path/to/keel lake lean Examples/Keel.lean
+```
+
+```lean
+import Blaster
+
+#blaster (solver: keel) (timeout: 5) [∀ (x y : Int), x ≤ y → x - 1 < y]
+```
+
+Keel receives the original translated assertions and declarations with a
+solver-specific preamble. The Z3 backend handles `(random-seed: n)`. Keel's
+`unknown` response gives an undetermined result. Unsupported commands, malformed
+responses, and hard timeouts produce Lean diagnostics. Batch and interactive
+Keel can accept different scripts, especially declarations in legacy dumps.
+
+Blaster trusts the selected solver's `unsat` result when the tactic closes a
+goal. Counterexamples come from the solver's model. Independent certificate
+verification belongs to the Assurance workflow.
+
 ## How to use?
 
 In order to use Blaster, your project needs to depend on `lean-blaster`.
@@ -81,7 +110,7 @@ If you use `lakefile.toml` then, simply add a dependency to this repository:
 ```toml
 [[require]]
 name = "Blaster"
-git = "https://github.com/input-output-hk/Lean-blaster"
+git = "https://github.com/BlastingProofs/Lean-blaster"
 rev = "main"
 ```
 
@@ -89,10 +118,12 @@ rev = "main"
 If you use `lakefile.lean` then, simply add a dependency to this repository:
 ```lean4
 require «Blaster» from git
-  "https://github.com/input-output-hk/Lean-blaster" @ "main"
+  "https://github.com/BlastingProofs/Lean-blaster" @ "main"
 ```
 
 ### Solver options
+
+  - `solver` selects `z3` (default) or `keel`.
   - `timeout`: specifying the timeout (in second) to be used for the backend smt solver (defaut: ∞)
   - `verbose:` activating debug info (default: 0)
   - `only-smt-lib`: only translating unsolved goals to smt-lib without invoking the backend solver (default: 0)

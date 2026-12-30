@@ -53,7 +53,9 @@ partial def kIndStrategy (sm : Expr) : TranslateEnvT Unit := do
                  let res ← analysisAtDepth invExpr
                  match res with
                  | some cex@(.Falsified _) => logCexAtDepth cex
-                 | some .Valid => logResult .Valid
+                 | some .Valid =>
+                     discard exitSmt
+                     logResult .Valid
                  | some .Undetermined => logUndeterminedAtDepth
                  | _ =>
                      incDepth
@@ -61,11 +63,12 @@ partial def kIndStrategy (sm : Expr) : TranslateEnvT Unit := do
             | res =>
                 if isFalsifiedResult res then
                   logCexAtDepth res
-                else logResult res
+                else
+                  discard exitSmt
+                  logResult res
   let smEnv ← getSMTypes smInst
-  -- set backend solver
-  setBlasterProcess
-  discard $ visit none |>.run smEnv
+  withBlasterSolver do
+    discard $ visit none |>.run smEnv
 
   where
 

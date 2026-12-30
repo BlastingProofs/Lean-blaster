@@ -4,6 +4,7 @@ import Blaster.Data.HashMap
 import Blaster.Optimize.Expr
 import Blaster.Optimize.Env.ContextMap
 import Blaster.Optimize.MatchInfo
+import Blaster.Smt.Backend
 import Blaster.Smt.Term
 import Blaster.Command.Options
 
@@ -731,7 +732,7 @@ structure SmtEnv where
   smtCommands : Array SmtCommand
 
   /-- Backend solver process. -/
-  smtProc : Option (IO.Process.Child ⟨.piped, .piped, .piped⟩)
+  smtSession : Option Blaster.Smt.SolverSession
 
   /-- Cache keeping track of visited inductive datatype during translation. -/
   indTypeVisited : HashSet Lean.Name
@@ -830,7 +831,7 @@ instance : Inhabited SmtEnv where
   default :=
    { translateCache := HashMap.emptyWithCapacity,
      smtCommands := Array.mkEmpty 1023,
-     smtProc := default,
+     smtSession := none,
      indTypeVisited := HashSet.emptyWithCapacity,
      indTypeInstCache := HashMap.emptyWithCapacity,
      funInstCache := HashMap.emptyWithCapacity,
@@ -890,9 +891,9 @@ instance : MonadMCtx TranslateEnvT where
   modifyMCtx f := modifyMCtx' f
 
 protected def throwEnvError (msg : MessageData) : TranslateEnvT α := do
-  if let some p := (← get).smtEnv.smtProc then
-    p.kill
-    discard $ p.wait
+  if let some session := (← get).smtEnv.smtSession then
+    modify (fun env => { env with smtEnv.smtSession := none })
+    session.abort
   throwError msg
 
 /-- macro `throwEnvError` to avoid applying format on msg before throwEnvError is called -/

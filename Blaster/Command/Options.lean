@@ -22,8 +22,17 @@ def isExpectedUndetermined : ExpectedResult -> Bool
 | .ExpectedUndetermined => true
 | _ => false
 
+/-- SMT solver used for obligations left by the optimizer. -/
+inductive Solver where
+  | z3
+  | keel
+deriving BEq, Repr, Inhabited
+
 /-- Type introducing the options passed on to the solver. -/
 structure BlasterOptions where
+  /-- Select the solver with `(solver: z3)` or `(solver: keel)`. -/
+  solver : Solver := .z3
+
   /-- The number of unfolding steps to be considered when
       unfolding a recursive function. It is set to 100 by default. -/
   unfoldDepth : Nat := 100

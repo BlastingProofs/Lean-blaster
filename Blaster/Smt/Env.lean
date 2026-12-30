@@ -7,14 +7,6 @@ open Lean Meta Blaster.Optimize Blaster.Options
 
 namespace Blaster.Smt
 
-/-- Normalize solver output line endings: strip any `\r` so that downstream
-    code only sees Unix-style `\n` terminators, regardless of platform. -/
-private def normalizeLine (s : String) : String :=
-  s.replace "\r" ""
-
-/-- Minimal version of z3 we support -/
-private def minZ3Version : String := "5.4.0"
-
 /-- Result of an Smt query. -/
 inductive Result where
   | Valid  : Result
@@ -77,41 +69,6 @@ def logResult (r : Result) (isCTI := false) (indLabel := "") (cexLabel := "Count
          cex.forM (λ s => f s!" - {s.dropRight 1}")
       else f failure
 
-/-- Tries to find if z3 is natively present in PATH, if not checks wsl z3 -/
-private def findZ3CmdAndVersion : IO (String) := do
-  let candidates := #["z3", "wsl z3"]
-  -- We'll store a short log message for each candidate attempt
-  let mut attemptLogs := #[]
-  for candidate in candidates do
-    try
-      let out ← IO.Process.output { cmd := candidate, args := #["-version"] }
-      if out.exitCode == 0 then
-        -- Found a good candidate => Return immediately
-        return (candidate)
-      else
-        attemptLogs := attemptLogs.push
-          s!"Candidate '{candidate}': exit code {out.exitCode}"
-    catch e =>
-      -- “No such file or directory” or other IO error
-      attemptLogs := attemptLogs.push
-        s!"Candidate '{candidate}': IO error => {e}"
-
-  -- If we get here, no candidate succeeded
-  let attemptsReport := String.join (attemptLogs.toList.map (fun x => x ++ "\n"))
-  throw <| IO.userError s!"❌ Could not find a working Z3 ≥ {minZ3Version}.\n\nTried:\n{attemptsReport}"
-
-
-/-- Spawn a z3 process w.r.t. the provided solver options. -/
-def createBlasterProcess : IO (IO.Process.Child ⟨.piped, .piped, .piped⟩) := do
-  let z3Cmd ← findZ3CmdAndVersion  -- ensures version is OK
-  IO.Process.spawn {
-    stdin  := .piped
-    stdout := .piped
-    stderr := .piped
-    cmd    := z3Cmd
-    args   := #["-in", "-smt2"]
-  }
-
 /-- Update translation cache with `a := b`.
 -/
 def updateTranslateCache (a : Expr) (b : SmtTerm) : TranslateEnvT Unit := do
@@ -133,65 +90,71 @@ def withTranslateEnvCache (a : Expr) (f : Unit → TranslateEnvT SmtTerm) : Tran
      updateTranslateCache a b
      return b
 
-/-- Check if cancel token has been triggered and kill corresponding running
-    Solver instance (if necessary).
--/
+private def abortSession : TranslateEnvT Unit := do
+  let some session := (← get).smtEnv.smtSession | return ()
+  modify (fun env => { env with smtEnv.smtSession := none })
+  session.abort
+
+/-- Cancel the solver session when Lean cancels the enclosing command. -/
 def checkCancelTk? : TranslateEnvT Unit := do
-  let some p := (← get).smtEnv.smtProc | return ()
-  if let some tk := (← readThe Core.Context).cancelTk? then
-    if ← tk.isSet then
-      p.kill
-      discard $ p.wait
+  if let some token := (← readThe Core.Context).cancelTk? then
+    if ← token.isSet then
+      abortSession
       throwInterruptException
 
-/-- Retrieve model output from `h` when a counterexample is generated.
-    NOTE: A model output starts with "(" and ends with ")\n".
-    Line endings are normalized to handle both Unix (LF) and Windows (CRLF).
--/
-partial def getOutputModel (h : IO.FS.Handle) (proof := false) : TranslateEnvT String := do
-  let rec loop (acc : String) : TranslateEnvT String := do
-    checkCancelTk?
-    let line := normalizeLine (← h.getLine)
-    if (line == ")\n" && !proof) || (line == "\n" && proof) then
-      return acc
-    else loop (acc ++ line)
-  loop ""
+private partial def waitForSolver (action : Task (Except IO.Error α)) (description : String)
+    (deadline : Option Nat) : TranslateEnvT α := do
+  checkCancelTk?
+  if let some deadline := deadline then
+    if (← IO.monoMsNow) ≥ deadline then
+      throwEnvError "Keel timed out while {description}"
+  if ← IO.hasFinished action then
+    match action.get with
+    | .ok result => return result
+    | .error error => throwEnvError "SMT solver failed while {description}: {error}"
+  IO.sleep 1
+  waitForSolver action description deadline
 
-/-- Retrieve proof output for an `unsat` result.
-    NOTE: A proof output starts with "(proof" and ends with ")\n\n".
-    Line endings are normalized to handle both Unix (LF) and Windows (CRLF).
--/
-def getOutputProof := λ h => getOutputModel h true
-
-/-- Retrieve error msg from 'h'.
-    NOTE: An error msg starts with "(error" and ends with ")\n".
-    Line endings are normalized to handle both Unix (LF) and Windows (CRLF).
--/
-partial def getErrorMsg (h : IO.FS.Handle) : IO String := normalizeLine <$> h.getLine
-
-/-- Retrieve an `eval` output from `h` after execution `(eval t)`
-    NOTE: An eval output may either correspond to a scalar value
-    or to an inductive datatype one. In the latter case it's provided
-    within parenthesis. The number of opening and closing parenthesis
-    should tally to stop reading from `h`.
--/
-partial def getOutputEval (h : IO.FS.Handle) : IO String := do
-  let line := normalizeLine (← h.getLine)
-  if line.get! 0 != '(' then return line
-  getIndValue line (tallyParenthesis line 0)
-
- where
-  tallyParenthesis (s : String) (tally : Int) : Int :=
-   s.foldr (λ c acc =>
-              match c with
-              | '(' => acc + 1
-              | ')' => acc - 1
-              | _ => acc) tally
-  getIndValue (acc : String) (tally : Int) : IO String := do
-    if tally == 0 then return acc
+private def runSolverIO (description : String) (action : IO α) (query := false) :
+    TranslateEnvT α := do
+  let options := (← get).optEnv.options.solverOptions
+  checkCancelTk?
+  if options.solver == .z3 && !query then
+    match ← action.toBaseIO with
+    | .ok result => return result
+    | .error error => throwEnvError "SMT solver failed while {description}: {error}"
+  let deadline ← if options.solver == .z3 then pure none else do
+    let now ← IO.monoMsNow
+    -- Keel handles the query budget internally. A host deadline also bounds
+    -- a stalled process, including commands that do not solve a query.
+    if query then
+      match options.timeout with
+      | some seconds => pure (if seconds == 0 then none else some (now + seconds * 1000 + 100))
+      | none => pure none
     else
-      let line := normalizeLine (← h.getLine)
-      getIndValue (acc ++ line) (tallyParenthesis line tally)
+      pure (some (now + 5000))
+  let task ← IO.asTask action (prio := .dedicated)
+  waitForSolver task description deadline
+
+private partial def responseAtom (input : List Char) : String :=
+  match input with
+  | first :: rest =>
+    if first.isWhitespace then responseAtom rest
+    else if first == ';' then responseAtom (rest.dropWhile (· != '\n'))
+    else String.mk <| input.takeWhile fun c =>
+      !c.isWhitespace && c != '(' && c != ')' && c != '"' && c != '|' && c != ';'
+  | [] => ""
+
+private def receive (session : SolverSession) (description : String) (query := false) :
+    TranslateEnvT String := do
+  let response ← runSolverIO description (readSmtResponse session.readLine) query
+  let head := response.trim
+  let rejected := match head.toList with
+    | '(' :: body => responseAtom body == "error"
+    | atom => responseAtom atom == "unsupported"
+  if rejected then
+    throwEnvError "SMT solver rejected a command while {description}: {head}"
+  return response
 
 /-- Push smt command `c` in the translation environment only when sOpts.dumpSmtLib is set -/
 def storeCommand (c : SmtCommand) : TranslateEnvT Unit := do
@@ -199,27 +162,17 @@ def storeCommand (c : SmtCommand) : TranslateEnvT Unit := do
     modify (fun env => { env with smtEnv.smtCommands := env.smtEnv.smtCommands.push c })
   else pure ()
 
-/-- Return `true` when the smtProc has been initialized -/
-def isSmtProcSet : TranslateEnvT Bool :=
-  return (← get).smtEnv.smtProc.isSome
-
-/-- Push smt command `c` in the translation environment only when sOpts.dumpSmtLib is set.
-    The command is piped to the backend solver if the corresponding process has been created.
-    An error is triggered when the `checkSuccess` flag is set and
-    not `success` output is produced.
-    NOTE: The `checkSuccess` is to be set only for Smt command that
-    are NOT expected to produce any output.
--/
-partial def trySubmitCommand! (c : SmtCommand) (checkSuccess := true) : TranslateEnvT Unit := do
+/-- Record a command for dumping and send its SMT-LIB text to the active
+    session. A declaration or assertion must receive an acknowledgement. -/
+def trySubmitCommand! (c : SmtCommand) (checkSuccess := true) : TranslateEnvT Unit := do
   storeCommand c
-  if !(← isSmtProcSet) then return ()
-  c.emit
-  let h ← getProcStdOut
-  if !checkSuccess then return ()
-  let out := normalizeLine (← h.getLine)
-  match out with
-  | "success\n" => return ()
-  | err => throwEnvError s!"Unexpected smt error: {err} for {c}"
+  let some session := (← get).smtEnv.smtSession | return ()
+  let text ← c.render
+  runSolverIO "sending a command" (session.send text)
+  if checkSuccess then
+    let response ← receive session "reading a command acknowledgement"
+    unless response.trim == "success" do
+      throwEnvError "Unexpected SMT response for {c}: {response}"
 
 /-- Same as trySubmitCommand! but with flag `checkSuccess` set to `false`.
 -/
@@ -500,10 +453,9 @@ def defineInttoNat : TranslateEnvT Unit := do
 -/
 def evalTerm (t : SmtTerm) : TranslateEnvT String := do
   let env ← get
-  let some p := env.smtEnv.smtProc | return ""
-  checkCancelTk?
+  let some session := env.smtEnv.smtSession | return ""
   submitCommand (.evalTerm t)
-  getOutputEval p.stdout
+  receive session "reading a model value"
 
 /-- Try to retrieve the model when a `sat` result is obtained and dump result to stdout.
     Do nothing when:
@@ -515,15 +467,18 @@ def evalTerm (t : SmtTerm) : TranslateEnvT String := do
 -/
 def getModel : TranslateEnvT (List String) := do
   let env ← get
-  let some p := env.smtEnv.smtProc | return []
+  let some session := env.smtEnv.smtSession | return []
   let topVars := env.smtEnv.topLevelVars
   if !env.optEnv.options.solverOptions.generateCex then return []
   checkCancelTk?
   if topVars.isEmpty
   then
     submitCommand (.getModel)
-    let s ← getOutputModel p.stdout
-    return [s]
+    let response ← receive session "reading a model"
+    unless response.trim.startsWith "(" do
+      throwEnvError "Expected an SMT model, got {response}"
+    -- Preserve the existing multiline counterexample formatting.
+    return [if response.endsWith "\n)\n" then response.dropRight 2 else response]
   else
     -- Note: List is append when adding top level variables
     -- We therefore need to traverse the list in reverse order to
@@ -538,74 +493,38 @@ def getModel : TranslateEnvT (List String) := do
     getVarValue (v : SmtSymbol × Name) : TranslateEnvT String := do
       return s!"{v.2}: {← evalTerm (smtSimpleVarId v.1)}"
 
-/-- Retrieve sat result from `h`.
-    An error is triggered when an unexpected check-sat result is obtained.
-    Function can be called only after a check-sat
--/
-partial def getSatResult (p : IO.Process.Child ⟨.piped, .piped, .piped⟩) : TranslateEnvT Result := do
-  let res ← IO.asTask p.stdout.getLine -- only one line expected for checkSat result
-  waitForResult res
+private def checkSatisfiable (command : SmtCommand) : TranslateEnvT Result := do
+  let some session := (← get).smtEnv.smtSession | return .Undetermined
+  submitCommand command
+  let response ← receive session "reading check-sat" (query := true)
+  match response.trim with
+  | "sat" => return .Falsified (← getModel)
+  | "unsat" => return .Valid
+  | "unknown" => return .Undetermined
+  | _ => throwEnvError "Unexpected check-sat result: {response}"
 
- where
-   waitForResult (res : Task (Except IO.Error String)) : TranslateEnvT Result := do
-     checkCancelTk?
-     if ← IO.hasFinished res then
-       match normalizeLine (← IO.ofExcept res.get) with
-       | "sat\n"     => return (.Falsified (← getModel))
-       | "unsat\n"   => return .Valid
-       | "unknown\n" => return .Undetermined -- unknown is also return when timeout is set to stdin
-       | err => throwEnvError s!"checkSat: Unexpected check-sat result: {err}"
-     else
-       let sleepTimeMs := (20 : UInt32)
-       IO.sleep sleepTimeMs
-       waitForResult res
+def checkSat : TranslateEnvT Result :=
+  checkSatisfiable .checkSat
 
-/-- Check satisfiability of current Smt query and return the result.
-    An error is triggered when an unexpected check-sat result is obtained.
-    Return `Undetermined` when the Smt process is not defined.
--/
-def checkSat : TranslateEnvT Result := do
-  let env ← get
-  let some p := env.smtEnv.smtProc | return .Undetermined
-  submitCommand (.checkSat)
-  getSatResult p
+def checkSatAssuming (args : Array SmtTerm) : TranslateEnvT Result :=
+  checkSatisfiable (.checkSatAssuming args)
 
-/-- Check satisfiability of current Smt query by assuming the provided terms
-    and return the result.
-    An error is triggered when an unexpected check-sat result is obtained.
-    Return `Undetermined` when the Smt process is not defined.
--/
-def checkSatAssuming (args : Array SmtTerm) : TranslateEnvT Result := do
-  let env ← get
-  let some p := env.smtEnv.smtProc | return .Undetermined
-  submitCommand (.checkSatAssuming args)
-  getSatResult p
-
-
-/-- Try to retrieve the proof artifact when a `unsat` result is obtained and dump result to stdout.
-    TODO: We need to define the Smt-lib syntax and term elaborator to parse and reconstruct
-    the proof in Lean.
-    This will also be helpful when writing the test cases to validate the Smt-Lib translation.
-    Do nothing if the Smt process is not defined.
--/
 def getProof : TranslateEnvT String := do
-  let env ← get
-  let some p := env.smtEnv.smtProc | return ""
-  submitCommand (.getProof)
-  getOutputProof p.stdout
+  let some session := (← get).smtEnv.smtSession | return ""
+  submitCommand .getProof
+  receive session "reading a proof"
 
-
-
-/-- Try to terminate the Smt process.
-    Do nothing if Smt process is not defined.
--/
+/-- Terminate an active session and require a successful process exit. -/
 def exitSmt : TranslateEnvT UInt32 := do
- let env ← get
- let some p := env.smtEnv.smtProc | return 0
- submitCommand (.exitSmt)
- let (_, p) ← p.takeStdin
- p.wait
-
+  let some session := (← get).smtEnv.smtSession | return 0
+  submitCommand .exitSmt
+  checkCancelTk?
+  let code ← match ← session.wait.toBaseIO with
+    | .ok code => pure code
+    | .error error => throwEnvError "SMT solver failed while closing the session: {error}"
+  modify (fun env => { env with smtEnv.smtSession := none })
+  unless code == 0 do throwEnvError "SMT solver exited with code {code}"
+  return code
 
 /-- Set the Smt logic to `ALL`. -/
 def setLogicAll : TranslateEnvT Unit :=
@@ -692,6 +611,11 @@ def setSimplifier (s : String) : TranslateEnvT Unit := do
 def setDefaultSmtOptions (sOpts : BlasterOptions) : TranslateEnvT Unit := do
  setPrintSuccess true
  setProduceModels true
+ if sOpts.solver == .keel then
+   if sOpts.randomSeed.isSome then
+     throwEnvError "(random-seed: ...) is supported by the Z3 backend"
+   setTimeout
+   return
  -- setProduceProofs true
  -- NOTE: produce proof is incompatible for now with recfun-finder
  -- we are therefore deactivating it until we provide a z3 patch to handle
@@ -724,9 +648,20 @@ def setBlasterProcess : TranslateEnvT Unit := do
   let env ← get
   let sOpts := env.optEnv.options.solverOptions
   unless sOpts.onlySmtLib do
-    let proc ← createBlasterProcess
-    set { env with smtEnv.smtProc := proc }
+    let session ← spawnSolverSession sOpts.solver
+    set { env with smtEnv.smtSession := some session }
   setDefaultSmtOptions sOpts
+
+/-- Own the session for the entire query or state-machine analysis, including
+    failed translation and interrupted elaboration. -/
+def withBlasterSolver (action : TranslateEnvT α) : TranslateEnvT α := do
+  try
+    setBlasterProcess
+    let result ← action
+    discard exitSmt
+    return result
+  finally
+    abortSession
 
 
 end Blaster.Smt

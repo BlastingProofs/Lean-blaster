@@ -10,6 +10,7 @@ namespace Blaster.Syntax
 backend Smt solver on the remaining unsolved goals.
 
 Options:
+  - `solver`: `z3` (default) or `keel`
   - `unfold-depth`: specifying the number of unfolding to be performed on recursive functions (default: 100)
   - `timeout`: specifying the timeout (in second) to be used for the backend smt solver (defaut: ∞)
   - `verbose:` activating debug info (default: 0)
@@ -28,6 +29,7 @@ Examples:
 -/
 
 declare_syntax_cat solveOption
+syntax "(solver:" ident ")" : solveOption
 syntax "(unfold-depth:" num ")" : solveOption
 syntax "(timeout:" num ")" : solveOption
 syntax "(verbose:" num ")" : solveOption
@@ -46,6 +48,15 @@ syntax (name := solve) "#blaster" (solveOption)* solveTerm : command
 variable [MonadExceptOf Exception m] [Monad m]
 
 /-! ### Individual Parsing Functions -/
+def parseSolver (sOpts : BlasterOptions) : TSyntax `solveOption → m BlasterOptions
+  | `(solveOption| (solver: $solver:ident)) =>
+      let name := solver.getId.eraseMacroScopes
+      match name with
+      | `z3 => return { sOpts with solver := .z3 }
+      | `keel => return { sOpts with solver := .keel }
+      | _ => throw <| Exception.error solver.raw m!"Unknown SMT solver '{name}'. Expected z3 or keel."
+  | _ => return sOpts
+
 def parseUnfoldDepth (sOpts : BlasterOptions) : TSyntax `solveOption → m BlasterOptions
   | `(solveOption| (unfold-depth: $n:num)) => return { sOpts with unfoldDepth := n.getNat }
   | _ => return sOpts
@@ -113,6 +124,7 @@ def parseSolveResult (sOpts : BlasterOptions) : TSyntax `solveOption → m Blast
 
 /-! ### Generic Parser for All Options -/
 def parseSolveOption (sOpts : BlasterOptions) (opt : TSyntax `solveOption) : m BlasterOptions := do
+  let sOpts ← parseSolver sOpts opt
   let sOpts ← parseUnfoldDepth sOpts opt
   let sOpts ← parseTimeout sOpts opt
   let sOpts ← parseVerbose sOpts opt
