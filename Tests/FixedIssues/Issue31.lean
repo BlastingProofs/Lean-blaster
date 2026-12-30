@@ -35,14 +35,17 @@ theorem sort_unification_thm3 :
 
 #blaster [sort_unification_thm3]
 
--- Counterexample expected as β has Type u + 1 while α has Type v + 1
+-- The premise fails already on a singleton type with a constant function.
+-- Different universe levels do not invalidate this implication.
 theorem sort_unification_thm4 :
   (∀ (β : Type u) (x : β) (f : β → Nat), f x > 10) →
-  (∀ (α : Type v) (x : α) (f : α → Nat), f x > 10) := by sorry
-   -- intro h1 α x f
-   -- apply h1 α x f can't apply h1
+  (∀ (α : Type v) (x : α) (f : α → Nat), f x > 10) := by
+  intro h
+  exact False.elim ((by decide : ¬ (0 > 10)) (h PUnit.{u+1} .unit (fun _ => 0)))
 
-#blaster (gen-cex: 0) (solve-result: 1) [sort_unification_thm4]
+/-- info: ✅ Valid -/
+#guard_msgs in
+#blaster [sort_unification_thm4]
 
 -- Valid expected
 theorem sort_unification_thm5 :
@@ -62,14 +65,17 @@ theorem sort_unification_thm6 :
 
 #blaster [sort_unification_thm6]
 
--- Counterexample expected as β has Type v + 1 while B has Type v + 2
+-- The premise fails already on a singleton type with a constant function.
+-- Different universe levels do not invalidate this implication.
 theorem sort_unification_thm7 :
   (∀ (α : Type u) (β : Type v) (x : α) (f : α → β) (g : β → Nat), g (f x) > 10) →
-  (∀ (A : Type u) (B : Type (v + 1)) (x : A) (m : A → B) (n : B → Nat), n (m x) > 10) := by sorry
-  -- intro h1 α β x f g
-  -- apply h1 α β x f g -- can't apply h1
+  (∀ (A : Type u) (B : Type (v + 1)) (x : A) (m : A → B) (n : B → Nat), n (m x) > 10) := by
+  intro h
+  exact False.elim ((by decide : ¬ (0 > 10)) (h PUnit.{u+1} PUnit.{v+1} .unit (fun _ => .unit) (fun _ => 0)))
 
-#blaster (gen-cex: 0) (solve-result: 1) [sort_unification_thm7]
+/-- info: ✅ Valid -/
+#guard_msgs in
+#blaster [sort_unification_thm7]
 
 -- Counterexample expected as β and α are within the same scope and
 -- therefore represent different types

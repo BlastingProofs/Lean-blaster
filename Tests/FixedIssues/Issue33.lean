@@ -71,8 +71,28 @@ def validate_signatures (verifier_config : VerifierConfig) (signatories : List N
 
   all_mandatory_signed && threshold_met
 
-#blaster (gen-cex: 0) (solve-result: 2) (timeout: 3)
+#blaster (gen-cex: 0) (solve-result: 1) (timeout: 3)
   [∀ (transaction : List Nat) (n : Nat),
        validate_signatures (VerifierConfig.mk [] n) transaction = true]
+
+-- With no verifiers, the empty transaction fails at threshold one.
+theorem sourceRefutation :
+    ¬ (∀ (transaction : List Nat) (n : Nat),
+         validate_signatures (VerifierConfig.mk [] n) transaction = true) :=
+  fun h => (by decide : validate_signatures (VerifierConfig.mk [] 1) [] ≠ true) (h [] 1)
+
+-- The same validator succeeds at threshold zero, for every transaction.
+theorem zeroThreshold :
+    ∀ transaction, validate_signatures (VerifierConfig.mk [] 0) transaction = true :=
+  fun _ => rfl
+
+open Lean Meta in
+run_meta do
+  for n in [``sourceRefutation, ``zeroThreshold] do
+    unless (← collectAxioms n).isEmpty do throwError "expected an axiom-free certificate for {n}"
+
+/-- info: ✅ Valid -/
+#guard_msgs in
+#blaster (timeout: 3) [∀ transaction, validate_signatures (VerifierConfig.mk [] 0) transaction = true]
 
 end Tests.Issue33

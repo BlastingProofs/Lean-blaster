@@ -45,6 +45,11 @@ def blankRef : TranslateEnvT Syntax := getRef
 def logResult (r : Result) (isCTI := false) (indLabel := "") (cexLabel := "Counterexample") : TranslateEnvT Unit := do
   let sOpts := (← get).optEnv.options.solverOptions
   let ref ← blankRef
+  let outcome := match r with
+    | .Valid => "unsat"
+    | .Falsified _ => "sat"
+    | .Undetermined => "unknown"
+  recordValidation (← getMainModule) sOpts (if isCTI then "cti" else "outcome") outcome
   match r with
   | .Valid =>
       if isExpectedValid sOpts.solveResult
@@ -119,21 +124,20 @@ private def runSolverIO (description : String) (action : IO α) (query := false)
     TranslateEnvT α := do
   let options := (← get).optEnv.options.solverOptions
   checkCancelTk?
-  if options.solver == .z3 && !query then
-    match ← action.toBaseIO with
-    | .ok result => return result
-    | .error error => throwEnvError "SMT solver failed while {description}: {error}"
-  let deadline ← if options.solver == .z3 then pure none else do
-    let now ← IO.monoMsNow
-    -- Keel handles the query budget internally. A host deadline also bounds
-    -- a stalled process, including commands that do not solve a query.
+  let now ← IO.monoMsNow
+  -- In addition to Keel's query limit, bound stalled subprocess I/O.
+  let deadline :=
     if query then
-      match options.timeout with
-      | some seconds => pure (if seconds == 0 then none else some (now + seconds * 1000 + 100))
-      | none => pure none
-    else
-      pure (some (now + 5000))
+      options.timeout.bind fun seconds =>
+        if seconds == 0 then none else some (now + seconds * 1000 + 100)
+    else some (now + 5000)
   let task ← IO.asTask action (prio := .dedicated)
+  -- Most command writes and acknowledgements finish well within one tick.
+  -- Race only the first sleep so a blocked read cannot accumulate waiters.
+  -- The normal cancellation and deadline checks still precede every result.
+  if !query && !(← IO.hasFinished task) then
+    let tick ← BaseIO.asTask (IO.sleep 1) .dedicated
+    IO.waitAny [task.map (sync := true) (fun _ => ()), tick]
   waitForSolver task description deadline
 
 private partial def responseAtom (input : List Char) : String :=
@@ -153,6 +157,8 @@ private def receive (session : SolverSession) (description : String) (query := f
     | '(' :: body => responseAtom body == "error"
     | atom => responseAtom atom == "unsupported"
   if rejected then
+    let env ← get
+    recordValidation (← getMainModule) env.optEnv.options.solverOptions "rejected" head 0 env.optEnv.options.mcDepth
     throwEnvError "SMT solver rejected a command while {description}: {head}"
   return response
 
@@ -493,18 +499,46 @@ def getModel : TranslateEnvT (List String) := do
     getVarValue (v : SmtSymbol × Name) : TranslateEnvT String := do
       return s!"{v.2}: {← evalTerm (smtSimpleVarId v.1)}"
 
-private def checkSatisfiable (command : SmtCommand) : TranslateEnvT Result := do
+private def checkSatisfiable (command : SmtCommand) (abstractPremise := false) : TranslateEnvT Result := do
   let some session := (← get).smtEnv.smtSession | return .Undetermined
-  submitCommand command
-  let response ← receive session "reading check-sat" (query := true)
+  let env ← get
+  let old := env.optEnv.options.solverOptions
+  let options := {old with validationQueryIndex := old.validationQueryIndex + 1}
+  set {env with optEnv.options.solverOptions := options}
+  let mod ← getMainModule
+  let depth := env.optEnv.options.mcDepth
+  recordValidation mod options "query" (← command.render).trim 0 depth
+  let start ← IO.monoNanosNow
+  let response ← try
+    submitCommand command
+    receive session "reading check-sat" (query := true)
+  catch error =>
+    recordValidation mod options "solver" "query_error" (← validationMilliseconds start) depth
+    throw error
+  recordValidation mod options "solver" response.trim (← validationMilliseconds start) depth
   match response.trim with
-  | "sat" => return .Falsified (← getModel)
+  | "sat" =>
+    -- Quantification over an abstract function sort can omit even
+    -- constant functions. Don't request or present such a model as a
+    -- counterexample to the original universal premise.
+    if abstractPremise then
+      recordValidation mod options "abstract_model" "unverified universal premise" 0 depth
+      return .Undetermined
+    return .Falsified (← getModel)
   | "unsat" => return .Valid
-  | "unknown" => return .Undetermined
+  | "unknown" =>
+    if (← IO.getEnv "BLASTER_PARITY_EVENTS").isSome then
+      runSolverIO "requesting the reason for unknown" (session.send "(get-info :reason-unknown)\n")
+      let reason ← receive session "reading reason-unknown"
+      recordValidation mod options "reason" reason.trim 0 depth
+    return .Undetermined
   | _ => throwEnvError "Unexpected check-sat result: {response}"
 
 def checkSat : TranslateEnvT Result :=
   checkSatisfiable .checkSat
+
+def checkSourceSat (abstractPremise : Bool) : TranslateEnvT Result :=
+  checkSatisfiable .checkSat abstractPremise
 
 def checkSatAssuming (args : Array SmtTerm) : TranslateEnvT Result :=
   checkSatisfiable (.checkSatAssuming args)
@@ -538,48 +572,9 @@ def setProduceProofs (b : Bool) : TranslateEnvT Unit :=
 def setProduceModels (b : Bool) : TranslateEnvT Unit :=
   trySubmitCommand! (.setOption ":produce-models" (toString b))
 
-/-- Set Smt `smt.mbqi` option to `b`. -/
-def setMbqi (b : Bool) : TranslateEnvT Unit :=
-  trySubmitCommand! (.setOption ":smt.mbqi" (toString b))
-
-/-- Set Smt `smt.pull-nested-quantifiers` option to `b`. -/
-def setPullNestedQuantifiers (b : Bool) : TranslateEnvT Unit :=
-  trySubmitCommand! (.setOption ":smt.pull-nested-quantifiers" (toString b))
-
 /-- Set Smt `print-success` option to `b`. -/
 def setPrintSuccess (b : Bool) : TranslateEnvT Unit :=
   trySubmitCommand! (.setOption ":print-success" (toString b))
-
-/-- Set Smt `smt.random-seed` option to `n` or none. -/
-def setRandomSeed (n : Option Nat) : TranslateEnvT Unit := do
-  match n with
-  | some n => trySubmitCommand! (.setOption ":smt.random-seed" (toString n))
-  | none => pure ()
-
-/-- Set Smt `auto_config` option to `b`. -/
-def setAutoConfig (b : Bool) : TranslateEnvT Unit :=
-  trySubmitCommand! (.setOption ":auto_config" (toString b))
-
-/-- Set Smt `smt.case_split` to `n`, with n ∈ [0..6]. -/
-def setCaseSplit (n : Nat) : TranslateEnvT Unit :=
-  trySubmitCommand! (.setOption ":smt.case_split" (toString n))
-
-/-- Set Smt `smt.qi.eager_threshold` to `n`. -/
-def setQiEagerThreshold (n : Nat) : TranslateEnvT Unit :=
-  trySubmitCommand! (.setOption ":smt.qi.eager_threshold" (toString n))
-
-
-/-- Set Smt `smt.delay_units` to `b`. -/
-def setDelayUnits (b : Bool) : TranslateEnvT Unit :=
-  trySubmitCommand! (.setOption ":smt.delay_units" (toString b))
-
-/-- Set Smt `smt.macro_finder` option to `b`. -/
-def setMacroFinder (b : Bool) : TranslateEnvT Unit :=
-  trySubmitCommand! (.setOption ":smt.macro_finder" (toString b))
-
-/-- Set Smt `smt.relevancy` option to `i`. -/
-def setRelevancy (n : Nat) : TranslateEnvT Unit :=
-  trySubmitCommand! (.setOption ":smt.relevancy" (toString n))
 
 /-- Set Smt `timeout` when option is specified. -/
 def setTimeout : TranslateEnvT Unit := do
@@ -588,54 +583,11 @@ def setTimeout : TranslateEnvT Unit := do
   -- need to convert timeout to milliseconds
   trySubmitCommand! (.setOption ":timeout" (toString (n * 1000)))
 
-/-- Set simplifier option to `s`. -/
-def setSimplifier (s : String) : TranslateEnvT Unit := do
-  submitCommand (.setSimplifier s)
-
-/-- Set the default Smt options, i.e.:
-     - (set-option :print-success true)
-     - (set-option :produce-models true)
-     - (set-option :produce-proofs true)
-     - (set-option :smt-pull-nested-quantifiers true)
-     - (set-option :smt-mbqi true)
-     - (set-option :auto_config false)
-     - (set-option :smt.random-seed n) when `n` is provided in solver options
-     - (set-simplifier recfun-finder)
-     - (set-option :smt.macro_finder true)
-     - (set-option :smt.case_split_relevant_first true)
-     - (set-option :smt.qi.persist_instances true)
-     - (set-option :smt.arith.nl.grobner_expand_terms false)
-     - (set-option :smt.arith.nl.reduce_pseudo_linear false)
-     - (set-option :smt.arith.nl.grobner_exp_delay false)
--/
-def setDefaultSmtOptions (sOpts : BlasterOptions) : TranslateEnvT Unit := do
- setPrintSuccess true
- setProduceModels true
- if sOpts.solver == .keel then
-   if sOpts.randomSeed.isSome then
-     throwEnvError "(random-seed: ...) is supported by the Z3 backend"
-   setTimeout
-   return
- -- setProduceProofs true
- -- NOTE: produce proof is incompatible for now with recfun-finder
- -- we are therefore deactivating it until we provide a z3 patch to handle
- -- proof reconstruction for our recfun-finder patch.
- setPullNestedQuantifiers true
- setMbqi true
- setAutoConfig false
- setRandomSeed sOpts.randomSeed
- setSimplifier "recfun-finder"
- setMacroFinder true
- -- option to favor axomic terms first for recursive datatypes in cex generation
- trySubmitCommand! (.setOption ":smt.case_split_relevant_first" "true")
- -- option required for quantifier patch
- trySubmitCommand! (.setOption ":smt.qi.persist_instances" "true")
- -- NOTE: Set these parameters for now
- trySubmitCommand! (.setOption ":smt.arith.nl.grobner_expand_terms" "false")
- trySubmitCommand! (.setOption ":smt.arith.nl.reduce_pseudo_linear" "false")
- trySubmitCommand! (.setOption ":smt.arith.nl.grobner_exp_delay" "false")
- setTimeout
-
+/-- Common Keel preamble for live sessions and SMT-LIB exports. -/
+def setDefaultSmtOptions : TranslateEnvT Unit := do
+  setPrintSuccess true
+  setProduceModels true
+  setTimeout
 
 /-- Perform the following actions:
      - when option `only-smt-lib` is set to `false`:
@@ -648,9 +600,10 @@ def setBlasterProcess : TranslateEnvT Unit := do
   let env ← get
   let sOpts := env.optEnv.options.solverOptions
   unless sOpts.onlySmtLib do
-    let session ← spawnSolverSession sOpts.solver
+    recordValidation (← getMainModule) sOpts "start" ""
+    let session ← spawnSolverSession
     set { env with smtEnv.smtSession := some session }
-  setDefaultSmtOptions sOpts
+  setDefaultSmtOptions
 
 /-- Own the session for the entire query or state-machine analysis, including
     failed translation and interrupted elaboration. -/

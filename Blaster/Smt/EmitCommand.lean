@@ -5,6 +5,28 @@ open Blaster.Optimize
 
 namespace Blaster.Smt
 
+/-- Use balanced decimal divisions for large SMT numerals. Each pair
+    stores a power of ten and its exponent. The low part occupies exactly
+    that many digits, including zeroes between nonzero blocks. -/
+def renderNumeral (n : Nat) : String := Id.run do
+  let mut base : Nat := 10 ^ 18
+  if n < base then return toString n
+  let mut width := 18
+  let mut powers := []
+  while base ≤ n do
+    powers := (base, width) :: powers
+    base := base * base
+    width := width * 2
+  return render powers n
+where
+  render : List (Nat × Nat) → Nat → String
+    | [], x => toString x
+    | (base, width) :: rest, x =>
+      if x < base then render rest x else
+        let hi := render rest (x / base)
+        let lo := render rest (x % base)
+        hi.pushn '0' (width - lo.length) ++ lo
+
 private structure Output where
   parts : IO.Ref (Array String)
 
@@ -34,6 +56,27 @@ def SmtSymbol.emit (s : SmtSymbol) : EmitM Unit := do
   let h ← read
   h.putStr (← withSymbolCache s)
 
+/-- Keel's interactive validator treats some generated sort names as reserved.
+Encode the declared sort and its typed references consistently. Including the
+encoding prefix in the input set keeps the map injective. -/
+private def SmtSymbol.emitSortName (s : SmtSymbol) : EmitM Unit := do
+  let h ← read
+  let spelling ← withSymbolCache s
+  let name :=
+    if spelling.startsWith "|" && spelling.endsWith "|" then
+      (spelling.drop 1).dropRight 1
+    else
+      spelling
+  let marker := "blasterSort"
+  if name.startsWith "@" || name.contains '.' || name.startsWith marker then
+    let digits := "0123456789abcdef".toList.toArray
+    let bytes := name.toUTF8.data.toList
+    let encoded := bytes.flatMap fun byte =>
+      [digits[byte.toNat / 16]!, digits[byte.toNat % 16]!]
+    h.putStr (marker ++ String.mk encoded)
+    return
+  h.putStr spelling
+
 def SmtIndex.emit (si : SmtIndex) : EmitM Unit := do
   let h ← read
   match si with
@@ -43,10 +86,10 @@ def SmtIndex.emit (si : SmtIndex) : EmitM Unit := do
 partial def SortExpr.emit (e : SortExpr) : EmitM Unit := do
   let h ← read
   match e with
-  | .SymbolSort nm => nm.emit
+  | .SymbolSort nm => nm.emitSortName
   | .IndexSort nm ps =>
        h.putStr "(_"
-       nm.emit
+       nm.emitSortName
        Array.forM
         (λ a => do
          h.putStr " "
@@ -54,7 +97,7 @@ partial def SortExpr.emit (e : SortExpr) : EmitM Unit := do
        h.putStr ")"
   | .ParamSort nm ps =>
        h.putStr "("
-       nm.emit
+       nm.emitSortName
        Array.forM
         (λ a => do
          h.putStr " "
@@ -110,7 +153,7 @@ partial def SmtAttribute.emit (a : SmtAttribute) : EmitM Unit := do
 partial def SmtTerm.emit (e : SmtTerm) : EmitM Unit := do
    let h ← read
    match e with
-   | .NumTerm v => h.putStr s!"{v}"
+   | .NumTerm v => h.putStr (renderNumeral v)
    | .BoolTerm b => if b then h.putStr "true" else h.putStr "false"
    | .DecTerm v
    | .BinTerm v
@@ -204,7 +247,7 @@ def SmtDatatypeDecl.emit (d : SmtDatatypeDecl) : EmitM Unit := do
       Array.forM
         (λ a => do
           h.putStr " "
-          a.emit
+          a.emitSortName
         ) args
       h.putStr ") "
       ctorsEmit h d.ctors
@@ -223,7 +266,7 @@ def SmtDatatypeDecl.emit (d : SmtDatatypeDecl) : EmitM Unit := do
 def SmtSortDecl.emit (d : SmtSortDecl) : EmitM Unit := do
   let h ← read
   h.putStr "("
-  d.name.emit
+  d.name.emitSortName
   h.putStr s!" {d.arity})"
 
 
@@ -254,7 +297,7 @@ def SmtCommand.render (c : SmtCommand) : TranslateEnvT String := do
          Array.forM
            (λ s => do
              h.putStr " "
-             s.emit
+             s.emitSortName
            ) args
          h.putStr ")"
 
@@ -277,7 +320,7 @@ def SmtCommand.render (c : SmtCommand) : TranslateEnvT String := do
           h.putStr ")\n"
      | .declareDataType nm decl =>
           h.putStr "(declare-datatype "
-          nm.emit
+          nm.emitSortName
           h.putStr " "
           decl.emit
           h.putStr ")\n"
@@ -335,13 +378,13 @@ def SmtCommand.render (c : SmtCommand) : TranslateEnvT String := do
           h.putStr ")\n)\n"
      | .declareSort nm arity =>
           h.putStr "(declare-sort "
-          nm.emit
+          nm.emitSortName
           h.putStr " "
           h.putStr s!"{arity}"
           h.putStr ")\n"
      | .defineSort nm nargs body =>
           h.putStr "(define-sort "
-          nm.emit
+          nm.emitSortName
           sortArgsEmit h nargs
           h.putStr " "
           body.emit
@@ -362,10 +405,6 @@ def SmtCommand.render (c : SmtCommand) : TranslateEnvT String := do
           h.putStr opt
           h.putStr " "
           h.putStr v
-          h.putStr ")\n"
-     | .setSimplifier s =>
-          h.putStr "(set-simplifier "
-          h.putStr s
           h.putStr ")\n"
 
 end Blaster.Smt

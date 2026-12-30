@@ -7,7 +7,7 @@ namespace Tests.Issue262
 -- Diagnosis:
 --   - Inductive datatypes with no constructors should be represented as abstract sort at the smtlib level
 --     and should not admit any element.
---   - Axiom and Opaque type should be resolved and handled as typical sort types.
+--   - An abstract type can be empty or inhabited. An SMT sort alone cannot decide which.
 
 
 set_option warn.sorry false
@@ -111,7 +111,10 @@ theorem empty_fun_2 : ∀ (e : P E) (n : Nat) (foo : Nat → P E), foo n = e := 
 
 theorem empty_fun_3 : ∀ (n : Nat), n = 0 ∧ (∀ (e : P E) (x : Nat), g x = e) := by nomatch g 0
 
--- Valid expected by Blaster
+-- The first conjunct fails at n = 1. The proof above uses an
+-- impossible axiom, so a model of the context cannot witness failure.
+/-- error: ❌ Contradictory context: both the theorem and its negation have Lean proofs -/
+#guard_msgs in
 #blaster [empty_fun_3]
 
 axiom fg : P α
@@ -153,14 +156,21 @@ axiom DigestThree : Type
 axiom digestThreeSize : DigestThree → Int
 
 def example_axiom_cex := ∀ (d : DigestThree), digestThreeSize d > 0
-#blaster (gen-cex: 0) (solve-result: 1) [example_axiom_cex]
+-- The type declaration supplies no element. A function out of an empty
+-- type exists, and a model choosing a nonempty sort is not a Lean witness.
+/-- info: ✅ Expected Undetermined -/
+#guard_msgs in
+#blaster (gen-cex: 0) (solve-result: 2) [example_axiom_cex]
 
 opaque DigestFour : Type
 axiom digestFourSize : DigestFour → Int
 
 def example_opaque_cex :=  ∀ (d : DigestFour), digestFourSize d > 0
--- Counterexample expected by Blaster
-#blaster (gen-cex: 0) (solve-result: 1) [example_opaque_cex]
+-- Opacity gives no eliminator for the domain either. Without a verified
+-- element and a nonpositive size we cannot refute this statement.
+/-- info: ✅ Expected Undetermined -/
+#guard_msgs in
+#blaster (gen-cex: 0) (solve-result: 2) [example_opaque_cex]
 
 
 inductive Token where
@@ -181,5 +191,14 @@ def example_undecl_fun_cex_6 := ∀ (α : Type), (items (α := α)).length > 10
 
 def example_undecl_fun_cex_7 := (items (α := Nat)).length > 10
 #blaster (gen-cex: 0) (solve-result: 1) [example_undecl_fun_cex_7]
+
+theorem noFunctionToEmpty : ¬ Nonempty (Nat → P E) := by
+  rintro ⟨k⟩
+  nomatch k 0
+
+theorem impossibleFirstConjunct (k : Nat → P E) :
+    ¬ (∀ n : Nat, n = 0 ∧ (∀ (e : P E) (x : Nat), k x = e)) := by
+  intro h
+  exact (by decide : (1 : Nat) ≠ 0) (h 1).1
 
 end Tests.Issue262

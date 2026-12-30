@@ -1,11 +1,6 @@
 import Lean
-import Blaster.Command.Options
 
 namespace Blaster.Smt
-
-open Blaster.Options
-
-private def minZ3Version : String := "5.4.0"
 
 /-- Transport for an interactive solver session. Commands and responses use SMT-LIB. -/
 structure SolverSession where
@@ -72,23 +67,6 @@ private def probeVersion (cmd : String) (args : Array String) : IO (UInt32 × St
     IO.sleep 10
   throw <| IO.userError "the version probe stopped"
 
-private def findZ3 : IO (String × Array String) := do
-  let candidates : Array (String × Array String) := #[("z3", #[]), ("wsl", #["z3"])]
-  let mut failures := #[]
-  for (cmd, initialArgs) in candidates do
-    let label := String.intercalate " " (cmd :: initialArgs.toList)
-    try
-      let child ← IO.Process.spawn {
-        cmd, args := initialArgs.push "-version", stdin := .null, stdout := .null, stderr := .null
-      }
-      let status ← child.wait
-      if status == 0 then return (cmd, initialArgs ++ #["-in", "-smt2"])
-      failures := failures.push s!"Candidate '{label}': exit code {status}"
-    catch e =>
-      failures := failures.push s!"Candidate '{label}': {e}"
-  let attempts := String.intercalate "\n" failures.toList
-  throw <| IO.userError s!"❌ Could not find a working Z3 ≥ {minZ3Version}.\n\nTried:\n{attempts}"
-
 private def supportedKeelVersion (output : String) : Bool :=
   match output.trim.splitOn " " with
   | ["Keel", version] =>
@@ -123,11 +101,9 @@ private def checkExitOutput {cfg : IO.Process.StdioConfig} (child : IO.Process.C
       throw <| IO.userError "the SMT solver did not close stdout after (exit)"
     IO.sleep 10
 
-/-- Start the subprocess adapter for the selected solver. Stderr never enters the response stream. -/
-def spawnSolverSession (solver : Solver) : IO SolverSession := do
-  let (cmd, args) ← match solver with
-    | .z3 => findZ3
-    | .keel => findKeel
+/-- Start Keel. Keep stderr separate from the SMT response stream. -/
+def spawnSolverSession : IO SolverSession := do
+  let (cmd, args) ← findKeel
   let child ← IO.Process.spawn {
     cmd, args, stdin := .piped, stdout := .piped, stderr := .inherit, setsid := true
   }
@@ -143,7 +119,7 @@ def spawnSolverSession (solver : Solver) : IO SolverSession := do
           stopChild child exitStatus
           throw <| IO.userError "the SMT solver did not exit after (exit)"
       if result != 0 then killProcessGroup child.pid
-      else if solver == .keel then checkExitOutput child child.stdout.readToEnd
+      else checkExitOutput child child.stdout.readToEnd
       return result
     abort := stopChild child exitStatus
   }

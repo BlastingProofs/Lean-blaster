@@ -590,6 +590,20 @@ def generateFunInst (f : Expr) (params : ImplicitParameters) : TranslateEnvT Smt
      let instApp ← getInstApp f params
      updateFunInstCache instApp instName
 
+/-- The SMT sort Nat is an alias for Int. A recursive body compiled from
+    Lean pattern matching can assume that its Nat parameters are nonnegative.
+    Extend that body to the entire SMT domain by precomposing each such
+    parameter with Int.toNat. Project in a simultaneous let inside the
+    definition, preserving the pointwise recursive equation and trigger. -/
+private def totalizeRecBody (params : Array (SmtSymbol × SortExpr)) (body : SmtTerm) : SmtTerm :=
+  let bindings := params.filterMap fun (name, sort) =>
+    if sort == natSort then
+      let x := smtSimpleVarId name
+      let zero := natLitSmt 0
+      some (name, iteSmt (leqSmt zero x) x zero)
+    else none
+  if bindings.isEmpty then body else mkLetTerm bindings body
+
 /-- Given a recursive function application `f x₁ ... xₙ`, perform the following:
      let insApp := getInstApp f (← getImplicitParameters f x₁ ... xₙ)
       - When ∃ `instApp := smtId` ∈ `funInstCache`
@@ -667,7 +681,7 @@ partial def translateRecFun
         -- define bridge rec definition
         let bridgeName := appendSymbol funName "LRec"
         let sBody ← termTranslator b
-        defineFun bridgeName params ret sBody
+        defineFun bridgeName params ret (totalizeRecBody params sBody)
         -- assert equality
         let varIds := params.map (λ s => smtSimpleVarId s.1)
         let appliedRec := mkSmtAppN smtId varIds

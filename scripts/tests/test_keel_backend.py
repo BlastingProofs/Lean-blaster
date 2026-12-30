@@ -87,6 +87,11 @@ class KeelBackendTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name)
         self.events = self.directory / "events.jsonl"
+        self.forbidden = self.directory / "attempted"
+        for name in ("wsl", "z3"):
+            blocked = self.directory / name
+            blocked.write_text('#!/bin/sh\necho invoked >> "$BLASTER_FORBIDDEN"\nexit 99\n')
+            blocked.chmod(0o755)
         self.binary = self.directory / "fake keel"
         self.binary.write_text(FAKE_KEEL, encoding="utf-8")
         self.binary.chmod(0o755)
@@ -95,11 +100,13 @@ class KeelBackendTests(unittest.TestCase):
         self.events.unlink(missing_ok=True)
         source = self.directory / "Case.lean"
         source.write_text(
-            f"import Blaster\n\n#blaster (solver: keel) {options} [{RESIDUAL}]\n",
+            f"import Blaster\n\n#blaster {options} [{RESIDUAL}]\n",
             encoding="utf-8",
         )
         env = dict(os.environ, KEEL_CMD=str(binary or self.binary),
-                   BLASTER_TEST_KEEL_MODE=mode, BLASTER_TEST_KEEL_EVENTS=str(self.events))
+                   BLASTER_TEST_KEEL_MODE=mode, BLASTER_TEST_KEEL_EVENTS=str(self.events),
+                   BLASTER_PARITY_SOLVER="z3", BLASTER_FORBIDDEN=str(self.forbidden),
+                   PATH=str(self.directory) + os.pathsep + os.environ["PATH"])
         with subprocess.Popen(
             ["lake", "lean", str(source)], cwd=ROOT, env=env,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -119,12 +126,41 @@ class KeelBackendTests(unittest.TestCase):
         if self.events.exists():
             with self.events.open(encoding="utf-8") as log:
                 events = [json.loads(line) for line in log]
+        self.assertFalse(self.forbidden.exists(), "unexpected second solver invocation")
         return process.returncode, output, events
 
     def assert_no_verdict(self, output):
         self.assertNotIn("✅ Valid", output)
         self.assertNotIn("Unexpected Valid", output)
         self.assertNotIn("Falsified", output)
+
+    def test_default_and_legacy_spelling_use_exactly_the_same_wire(self):
+        # Even old defaults from a comparison environment cannot switch solvers.
+        streams = []
+        for options in ("", "(solver: keel) (random-seed: 17)", "(random-seed: 1000)"):
+            code, output, events = self.run_blaster("unknown", options + " (solve-result: 2)")
+            self.assertEqual(code, 0, output)
+            self.assertIn("✅ Expected Undetermined", output)
+            self.assertEqual(events[:2], ["version", "start"])
+            self.assertEqual([x for x in events if x.startswith("(set-option ")], [
+                "(set-option :print-success true)",
+                "(set-option :produce-models true)",
+                "(set-option :timeout 24000)",
+            ])
+            self.assertIn("(check-sat)", events)
+            self.assertFalse(any("seed" in x or "set-simplifier" in x for x in events))
+            streams.append(events)
+        self.assertEqual(streams[0], streams[1])
+        self.assertEqual(streams[0], streams[2])
+
+    def test_removed_and_unknown_solvers_fail_before_startup(self):
+        for name in ("z3", "other"):
+            with self.subTest(solver=name):
+                code, output, events = self.run_blaster("unused", f"(solver: {name})")
+                self.assertNotEqual(code, 0, output)
+                self.assertIn("Blaster requires Keel", output)
+                self.assert_no_verdict(output)
+                self.assertEqual(events, [])
 
     def test_missing_executable(self):
         missing = self.directory / "missing keel"

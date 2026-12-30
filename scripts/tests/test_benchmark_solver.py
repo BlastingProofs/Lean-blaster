@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location(
-    "solver", Path(__file__).parents[1] / "verify_benchmark_solver.py")
+    "solver", Path(__file__).parents[1] / "comparison" / "verify_benchmark_solver.py")
 SOLVER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SOLVER)
 

@@ -157,7 +157,6 @@ def fmodSymbol : SmtSymbol := mkReservedSymbol "@Int.fmod"
 def toNatSymbol : SmtSymbol := mkReservedSymbol "@Int.toNat"
 
 /-! Integer cast Smt symbol.
-    NOTE: Only available in z3.
     This cast function is mainly used as a wrapper around power to
     to only handle positive exponentiation.
     Indeed, negative exponentiation can lead to a Real representation,
@@ -545,7 +544,7 @@ def maxSmtCodePoint : Nat := 0x2FFFF
 
     Characters from 128dec on would in fact be *lexically* legal verbatim, but §3.1 leaves the
     source encoding unspecified -- it "should be a compatible 8-bit extension of the 7-bit
-    US-ASCII set, such as UTF-8" -- and z3 counts the raw UTF-8 bytes of such a character
+    US-ASCII set, such as UTF-8" -- and a byte-oriented reader counts the raw UTF-8 bytes of such a character
     individually, turning a one-character Lean string into a multi-character Smt string.
     Escaping them removes the dependency on the encoding. Whitespace is likewise legal
     verbatim and escaped only for uniformity.

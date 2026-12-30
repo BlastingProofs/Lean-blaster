@@ -33,8 +33,19 @@ instance counterInit : StateMachine Input Nat where
   invariants _ s :=
     s ≤ 3
 
+-- Module axioms quantify over all constructible inputs. No run can
+-- establish an invariant by assuming this contradictory premise.
+theorem impossiblePremise :
+    ¬ (∀ x : Input, x.initState ≥ 0 ∧ x.initState ≤ 2 ∧ x.request ≠ .Reset) := by
+  intro h
+  exact (h ⟨.Reset, 0⟩).2.2 rfl
+
+/-- error: ❌ Contradictory context at Depth 0 -/
+#guard_msgs in
 #bmc (max-depth: 7) [counterInit]
 
+/-- error: ❌ Contradictory context at Depth 0 -/
+#guard_msgs in
 #kind (max-depth: 1) [counterInit]
 
 end Tests.Issue23

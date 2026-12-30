@@ -6,12 +6,12 @@ set_option warningAsError true
 
 /-- info: ✅ Expected Undetermined -/
 #guard_msgs in
-#blaster (solver: keel) (only-optimize: 1) (solve-result: 2)
+#blaster (only-optimize: 1) (solve-result: 2)
   [∀ (x y : Int), x ≤ y → x - 1 < y]
 
 /-- info: ✅ Valid -/
 #guard_msgs in
-#blaster (solver: keel) (timeout: 5) [∀ (x y : Int), x ≤ y → x - 1 < y]
+#blaster (timeout: 5) [∀ (x y : Int), x ≤ y → x - 1 < y]
 
 /--
 info: ✅ Expected Falsified
@@ -21,7 +21,7 @@ info: Counterexample:
 info:  - x: (- 17)
 -/
 #guard_msgs in
-#blaster (solver: keel) (timeout: 5) (solve-result: 1) [∀ (x : Int), x ≠ -17]
+#blaster (timeout: 5) (solve-result: 1) [∀ (x : Int), x ≠ -17]
 
 axiom wrap : Int → Int
 
@@ -30,7 +30,7 @@ axiom wrap_eq (x : Int) : wrap x = x
 
 set_option warn.sorry false in
 example (x y : Int) (h : wrap x ≤ y) : x - 1 < y := by
-  blaster (solver: keel) (timeout: 5)
+  blaster (timeout: 5)
 
 open Blaster.StateMachine
 
@@ -42,16 +42,16 @@ instance counter : StateMachine Bool Nat where
 
 /-- info: ✅ No counterexample up to Depth 4 -/
 #guard_msgs in
-#bmc (solver: keel) (timeout: 5) (max-depth: 4) [counter]
+#bmc (timeout: 5) (max-depth: 4) [counter]
 
 /-- info: ✅ Valid -/
 #guard_msgs in
-#kind (solver: keel) (timeout: 5) (max-depth: 1) (gen-cex: 0) [counter]
+#kind (timeout: 5) (max-depth: 1) (gen-cex: 0) [counter]
 
 -- Exercise scopes, assumptions and quoted values through the same session
 -- transport as the Lean commands above.
 #eval do
-  let session ← Blaster.Smt.spawnSolverSession .keel
+  let session ← Blaster.Smt.spawnSolverSession
   let closed ← IO.mkRef false
   try
     let exchanges := #[

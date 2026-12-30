@@ -22,23 +22,19 @@ def isExpectedUndetermined : ExpectedResult -> Bool
 | .ExpectedUndetermined => true
 | _ => false
 
-/-- SMT solver used for obligations left by the optimizer. -/
-inductive Solver where
-  | z3
-  | keel
-deriving BEq, Repr, Inhabited
-
 /-- Type introducing the options passed on to the solver. -/
 structure BlasterOptions where
-  /-- Select the solver with `(solver: z3)` or `(solver: keel)`. -/
-  solver : Solver := .z3
+  validationScope : String := ""
+  validationLine : Nat := 0
+  validationColumn : Nat := 0
+  validationQueryIndex : Nat := 0
 
   /-- The number of unfolding steps to be considered when
       unfolding a recursive function. It is set to 100 by default. -/
   unfoldDepth : Nat := 100
 
-  /-- The solving timeout in seconds. It is set to 'none' by default (i.e., unlimited). -/
-  timeout : Option Nat := none
+  /-- Keel query budget in seconds. An explicit zero requests no limit. -/
+  timeout : Option Nat := some 24
 
   /-- The verbosity level. It is set to zero by default (i.e., no verbosity).
         - Verbosity Level 0
@@ -70,10 +66,6 @@ structure BlasterOptions where
   the backend SMT solver is invoked. -/
   generateCex : Bool := true
 
-  /-- Seed for the random number generator used in the solver.
-      It is set to `none` by default (i.e., no seed). -/
-   randomSeed : Option Nat := none
-
   /-- When set to `true`, trigger an error if the #solve command does not return a Falsified status. -/
   solveResult : ExpectedResult := .ExpectedValid
 
@@ -84,5 +76,30 @@ structure BlasterOptions where
 
 instance : Inhabited BlasterOptions where
   default := {}
+
+def setValidationContext (options : BlasterOptions) (scope : String) (pos : Lean.Position) : BlasterOptions :=
+  { options with validationScope := scope, validationLine := pos.line, validationColumn := pos.column }
+
+def validationMilliseconds (start : Nat) : BaseIO Float := do
+  return ((← IO.monoNanosNow) - start).toFloat / 1000000.0
+
+def recordValidation (mod : Lean.Name) (options : BlasterOptions) (phase data : String)
+    (elapsedMs : Float := 0) (depth : Nat := 0) : IO Unit := do
+  let some output ← IO.getEnv "BLASTER_PARITY_EVENTS" | return ()
+  let expected := match options.solveResult with
+    | .ExpectedValid => "unsat"
+    | .ExpectedFalsified => "sat"
+    | .ExpectedUndetermined => "unknown"
+  let event := Json.mkObj [
+    ("module", toJson (toString mod)), ("line", toJson options.validationLine),
+    ("column", toJson options.validationColumn), ("scope", toJson options.validationScope),
+    ("depth", toJson depth), ("ordinal", toJson options.validationQueryIndex),
+    ("backend", toJson "keel"),
+    ("phase", toJson phase), ("data", toJson data), ("elapsed_ms", toJson elapsedMs),
+    ("expected", toJson expected), ("only_optimize", toJson options.onlyOptimize),
+    ("only_smt_lib", toJson options.onlySmtLib)]
+  let handle ← IO.FS.Handle.mk ⟨output⟩ .append
+  handle.putStr (event.compress ++ "\n")
+  handle.flush
 
 end Blaster.Options

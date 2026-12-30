@@ -1,6 +1,7 @@
 import Lean
 import Blaster.Command.Syntax
 import Blaster.Smt.Env
+import Blaster.Smt.Source
 import Blaster.Smt.Term
 
 open Lean Elab Command Term Meta Blaster.Syntax Blaster.Smt Blaster.Optimize Blaster.Options
@@ -172,7 +173,7 @@ def getSMTypes (smInst : Expr) : TranslateEnvT StateMachineEnv := do
 def assertAssumptions (smInst : Expr) (iVar : Expr) (state : Expr) : StateMachineEnvT Bool := do
  let env ← get
  let currDepth ← getCurrentDepth
- translateAxioms currDepth
+ if ← translateAxioms currDepth then return true
  let assumeExpr ← mkApp5Expr (← mkAssumptions) env.inputType env.stateType smInst iVar state
  let optExpr ←
    profileTask
@@ -205,18 +206,29 @@ def assertAssumptions (smInst : Expr) (iVar : Expr) (state : Expr) : StateMachin
      return true
 
  where
-   /-- Translate local axioms only when current depth is zero -/
-   translateAxioms (currDepth) : TranslateEnvT Unit := do
-     unless (currDepth != 0) do
-      let axioms ← findLocalAxioms
-      if !axioms.isEmpty then
-        profileTask
-          s!"Translating axioms at Depth {currDepth}"
-          ( axioms.forM
-            (fun e => do
-              let st ← translateExpr (← Optimize.optimizeExpr (← hashcons e)) (topLevel := false)
-              assertTerm st
-            ) )
+   /-- A refutable module axiom invalidates both base and step, even
+       when the state machine's own assumptions reduce to True. -/
+   translateAxioms (currDepth) : TranslateEnvT Bool := do
+     if currDepth != 0 then return false
+     let axioms ← findLocalAxioms
+     let opts := (← get).optEnv.options.solverOptions
+     if !opts.onlySmtLib && !opts.dumpSmtLib && !opts.onlyOptimize then
+       for ax in axioms do
+         let started ← IO.monoNanosNow
+         let answer ← Source.checkSource ax
+         recordValidation (← getMainModule) opts "axiom_attempt" (if answer.isSome then "checked" else "open")
+           (← validationMilliseconds started)
+         if let some evidence := answer then
+           unless evidence.positive do
+             recordValidation (← getMainModule) opts "kernel_contradiction" s!"{← ppExpr ax}"
+             logContradictionAtDepth
+             return true
+     if !axioms.isEmpty then
+       profileTask s!"Translating axioms at Depth {currDepth}" do
+         for e in axioms do
+           let st ← translateExpr (← Optimize.optimizeExpr (← hashcons e)) (topLevel := false)
+           assertTerm st
+     return false
 
    checkContradiction (initFlag : Option SmtTerm) : TranslateEnvT Result := do
      match initFlag with

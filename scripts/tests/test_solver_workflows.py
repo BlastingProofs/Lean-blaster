@@ -8,7 +8,7 @@ ROOT = Path(__file__).parents[2]
 
 class SolverWorkflowTests(unittest.TestCase):
     def read(self, name):
-        return (ROOT / ".github/workflows" / name).read_text()
+        return (ROOT / "scripts/comparison/workflows" / name).read_text()
 
     def test_weekly_pins_only_blasters_upgrade(self):
         text = self.read("benchmark.yml")
@@ -26,9 +26,8 @@ class SolverWorkflowTests(unittest.TestCase):
                 self.assertIn('Z3_VERSION: "5.4.0"', text)
                 self.assertIn('verify_benchmark_solver.py "$Z3_VERSION"', text)
 
-    def test_selected_blasters_release_meets_its_declared_minimum(self):
-        source = (ROOT / "Blaster/Smt/Backend.lean").read_text()
-        minimum = re.search(r'minZ3Version\s*:\s*String\s*:=\s*"([0-9.]+)"', source).group(1)
+    def test_archived_release_meets_its_historical_minimum(self):
+        minimum = "5.4.0"
         selected = re.search(r'tool: blaster,[^\n]*z3_version: "([^"]+)"',
                              self.read("benchmark.yml")).group(1)
         self.assertGreaterEqual(tuple(map(int, selected.split("."))),

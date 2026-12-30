@@ -10,14 +10,13 @@ namespace Blaster.Syntax
 backend Smt solver on the remaining unsolved goals.
 
 Options:
-  - `solver`: `z3` (default) or `keel`
   - `unfold-depth`: specifying the number of unfolding to be performed on recursive functions (default: 100)
-  - `timeout`: specifying the timeout (in second) to be used for the backend smt solver (defaut: ∞)
+  - `timeout`: query timeout in seconds (default: 24, zero disables the limit)
   - `verbose:` activating debug info (default: 0)
   - `only-smt-lib`: only translating unsolved goals to smt-lib without invoking the backend solver (default: 0)
   - `only-optimize`: only perform optimization on lean specification and do not translate to smt-lib (default: 0)
   - `dump-smt-lib`: display the smt lib query to stdout (default: 0)
-  - `random-seed`: seed for the random number generator (default: none)
+  - `random-seed`: accepted for compatibility and ignored
   - `gen-cex`: generate counterexample for falsified theorems (default: 1)
   - `solve-result`: specify the expected result from the #blaster command, i.e.,
                     0 for 'Valid', 1 for 'Falsified' and 2 for 'Undetermined'. (default: 0)
@@ -29,6 +28,7 @@ Examples:
 -/
 
 declare_syntax_cat solveOption
+-- Accept the legacy Keel spelling and diagnose stale solver selections.
 syntax "(solver:" ident ")" : solveOption
 syntax "(unfold-depth:" num ")" : solveOption
 syntax "(timeout:" num ")" : solveOption
@@ -39,6 +39,7 @@ syntax "(dump-smt-lib:" num ")" : solveOption
 syntax "(gen-cex:" num ")" : solveOption
 syntax "(solve-result:" num ")" : solveOption
 syntax "(max-depth:" num ")" : solveOption
+-- Parse legacy annotations without storing or forwarding a seed.
 syntax "(random-seed:" num ")" : solveOption
 
 -- NOTE: Limited to one term for the time being
@@ -49,12 +50,11 @@ variable [MonadExceptOf Exception m] [Monad m]
 
 /-! ### Individual Parsing Functions -/
 def parseSolver (sOpts : BlasterOptions) : TSyntax `solveOption → m BlasterOptions
-  | `(solveOption| (solver: $solver:ident)) =>
+  | `(solveOption| (solver: $solver:ident)) => do
       let name := solver.getId.eraseMacroScopes
-      match name with
-      | `z3 => return { sOpts with solver := .z3 }
-      | `keel => return { sOpts with solver := .keel }
-      | _ => throw <| Exception.error solver.raw m!"Unknown SMT solver '{name}'. Expected z3 or keel."
+      unless name == `keel do
+        throw <| Exception.error solver.raw m!"Unknown SMT solver '{name}'. Blaster requires Keel."
+      return sOpts
   | _ => return sOpts
 
 def parseUnfoldDepth (sOpts : BlasterOptions) : TSyntax `solveOption → m BlasterOptions
@@ -106,13 +106,6 @@ def parseGenCex (sOpts : BlasterOptions) : TSyntax `solveOption → m BlasterOpt
       | _ => throwUnsupportedSyntax
   | _ => return sOpts
 
-def parseRandomSeed (sOpts : BlasterOptions) : TSyntax `solveOption → m BlasterOptions
-  | `(solveOption| (random-seed: $n:num)) =>
-      match n.getNat with
-      | 0 => return { sOpts with randomSeed := none }
-      | n => return { sOpts with randomSeed := some n }
-  | _ => return sOpts
-
 def parseSolveResult (sOpts : BlasterOptions) : TSyntax `solveOption → m BlasterOptions
   | `(solveOption| (solve-result: $n:num)) =>
       match n.getNat with
@@ -134,7 +127,6 @@ def parseSolveOption (sOpts : BlasterOptions) (opt : TSyntax `solveOption) : m B
   let sOpts ← parseGenCex sOpts opt
   let sOpts ← parseSolveResult sOpts opt
   let sOpts ← parseMaxDepth sOpts opt
-  let sOpts ← parseRandomSeed sOpts opt
   return sOpts
 
 /-! ### Process Multiple Options -/
@@ -148,25 +140,54 @@ def parseTerm : TSyntax `Blaster.solveTerm -> m Syntax
   | _ => throwUnsupportedSyntax
 
 
+private def finishValidation (moduleName : Name) (sOpts : BlasterOptions)
+    (started : Nat) (status : String) : IO Unit := do
+  let elapsed ← validationMilliseconds started
+  recordValidation moduleName sOpts "command" status elapsed
+
+def parseValidationOptions [MonadLog m] [MonadLiftT IO m] [MonadFinally m]
+    (moduleName : Name) (stx : Syntax) (scope : String) (started : Nat) : m BlasterOptions := do
+  let pos := (← getFileMap).toPosition (stx.getPos?.getD 0)
+  let defaults := setValidationContext default scope pos
+  let (sOpts, _) ← tryFinally' (parseSolveOptions stx[1].getArgs defaults) fun
+    | some _ => pure ()
+    | none => liftM (finishValidation moduleName defaults started "exception")
+  return sOpts
+
+def timeValidation [MonadLiftT IO m] [MonadFinally m]
+    (moduleName : Name) (sOpts : BlasterOptions) (started : Nat) (run : m Unit) : m Unit := do
+  recordValidation moduleName sOpts "command_start" ""
+  discard <| tryFinally' run fun outcome =>
+    liftM (finishValidation moduleName sOpts started
+      (if outcome.isSome then "completed" else "exception"))
+
 def commandInvoker (f : BlasterOptions → Syntax → TermElabM Unit) : CommandElab := fun stx => do
   let some cancelTk := (← read).cancelTk? | unreachable!
-  let opts := stx[1].getArgs
-  let sOpts ← parseSolveOptions opts default  -- Process all options dynamically
-  let tr ← parseTerm ⟨stx[2]⟩
+  let started ← IO.monoNanosNow
+  let moduleName ← getMainModule
+  let kind := stx.getKind
+  let scope := if kind == ``solve then "blaster" else kind.getString!
+  let sOpts ← parseValidationOptions moduleName stx scope started
+  let tr ← try
+    parseTerm ⟨stx[2]⟩
+  catch err =>
+    finishValidation moduleName sOpts started "exception"
+    throw err
   let act ← wrapAsyncAsSnapshot (cancelTk? := cancelTk) fun _ =>
-    withoutModifyingEnv $ runTermElabM fun _ =>
-    -- NOTE: We need to set maxRecDepth to 0 as the term elaborator function is triggering
-    -- "maximum recursion depth has been reached".
-    -- This only happens when the #solve command is invoked on some complex term.
-    -- NOTE: maxHeartbeats is set to 0 to avoid all Lean4 codebase functions that depends on whnf
-    -- to trigger the maxHeartbeats reached error. Indeed, Lean4 badly handles the number of heat beats.
-    -- Heart beats are only incremented but never decremented. It should be decremented when
-    -- memory allocation is freed.
-    -- The direct use of whnf will soon be removed at the preprocessing phase.
-    -- However, since we rely on functions like isProp, inferType and withLocalDecl, setting maxHearbeats
-    -- to zero will still be required. Unless, we have a new implementation for these functions.
-      withTheReader Core.Context (fun ctx => { ctx with maxHeartbeats := 0, maxRecDepth := 0 }) $
-        withRef stx[2] $ f sOpts tr
+    timeValidation moduleName sOpts started <|
+      withoutModifyingEnv $ runTermElabM fun _ =>
+      -- NOTE: We need to set maxRecDepth to 0 as the term elaborator function is triggering
+      -- "maximum recursion depth has been reached".
+      -- This only happens when the #solve command is invoked on some complex term.
+      -- NOTE: maxHeartbeats is set to 0 to avoid all Lean4 codebase functions that depends on whnf
+      -- to trigger the maxHeartbeats reached error. Indeed, Lean4 badly handles the number of heat beats.
+      -- Heart beats are only incremented but never decremented. It should be decremented when
+      -- memory allocation is freed.
+      -- The direct use of whnf will soon be removed at the preprocessing phase.
+      -- However, since we rely on functions like isProp, inferType and withLocalDecl, setting maxHearbeats
+      -- to zero will still be required. Unless, we have a new implementation for these functions.
+        withTheReader Core.Context (fun ctx => { ctx with maxHeartbeats := 0, maxRecDepth := 0 }) $
+          withRef stx[2] $ f sOpts tr
   let task ← BaseIO.asTask (prio := Task.Priority.dedicated) (act ())
   logSnapshotTask { stx? := some stx[2], task, cancelTk? := cancelTk }
 

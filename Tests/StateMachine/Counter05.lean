@@ -1,4 +1,4 @@
-import Blaster.StateMachine
+import Tests.StateMachine.CheckTrace
 
 open Blaster.StateMachine
 
@@ -21,52 +21,11 @@ instance counter : StateMachine Request Nat where
 
   invariants _ s :=
     s ≤ 2
-/--
-error: ❌ Falsified
----
-error: Counterexample detected at Depth 3:
----
-error:  - «Test.Counter05.counter.input@3»: Test.Counter05.Request.Idle
----
-error:  - «Test.Counter05.counter.input@1»: Test.Counter05.Request.Idle
----
-error:  - «Test.Counter05.counter.input@2»: Test.Counter05.Request.Idle
--/
-#guard_msgs in
+
+#guard_trace bmcTrace Test.Counter05.counter Test.Counter05.Request steps 0 base 3 in
 #bmc (max-depth: 6) [counter]
 
-/--
-info: ⚠️ Induction failed at Depth 1
----
-info: Counterexample to Induction:
----
-info:  - «Test.Counter05.counter.state@0»: 2
----
-info:  - «Test.Counter05.counter.input@1»: Test.Counter05.Request.Idle
----
-info: ⚠️ Induction failed at Depth 2
----
-info: Counterexample to Induction:
----
-info:  - «Test.Counter05.counter.state@0»: 1
----
-info:  - «Test.Counter05.counter.input@1»: Test.Counter05.Request.Idle
----
-info:  - «Test.Counter05.counter.input@2»: Test.Counter05.Request.Idle
----
-error: ❌ Falsified
----
-error: Counterexample detected at Depth 3:
----
-error:  - «Test.Counter05.counter.state@0»: 0
----
-error:  - «Test.Counter05.counter.input@1»: Test.Counter05.Request.Idle
----
-error:  - «Test.Counter05.counter.input@2»: Test.Counter05.Request.Idle
----
-error:  - «Test.Counter05.counter.input@3»: Test.Counter05.Request.Idle
--/
-#guard_msgs in
+#guard_trace kindTrace Test.Counter05.counter Test.Counter05.Request steps 2 base 3 in
 #kind (max-depth: 3) [counter]
 
 end Test.Counter05

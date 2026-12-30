@@ -1,4 +1,4 @@
-import Blaster.StateMachine
+import Tests.StateMachine.CheckTrace
 
 open Blaster.StateMachine
 
@@ -44,61 +44,13 @@ instance counterStateMachine : StateMachine Request CounterState where
   invariants _i s :=
     (s.prev_state = .Delay ∧ s.prev_timer = 3) → s.state = .Busy -- cannot be proved alone as not inductive
 
+/-- info: ✅ No counterexample up to Depth 8 -/
+#guard_msgs in
 #bmc (max-depth: 8) [counterStateMachine]
 
-/--
-info: ⚠️ Induction failed at Depth 1
----
-info: Counterexample to Induction:
----
-info:  - «Test.Counter06.counterStateMachine.input@0»: Test.Counter06.Request.Fa
----
-info:  - «Test.Counter06.counterStateMachine.state@0»: (Test.Counter06.CounterState.mk
-  Test.Counter06.State.Delay
-  2
-  Test.Counter06.State.Ready
-  Test.Counter06.Request.Fa
-  3)
----
-info: ⚠️ Induction failed at Depth 2
----
-info: Counterexample to Induction:
----
-info:  - «Test.Counter06.counterStateMachine.input@0»: Test.Counter06.Request.Fa
----
-info:  - «Test.Counter06.counterStateMachine.state@0»: (Test.Counter06.CounterState.mk
-  Test.Counter06.State.Ready
-  2
-  Test.Counter06.State.Ready
-  Test.Counter06.Request.Fa
-  3)
----
-info:  - «Test.Counter06.counterStateMachine.input@1»: Test.Counter06.Request.Tr
----
-info:  - «Test.Counter06.counterStateMachine.input@2»: Test.Counter06.Request.Fa
----
-info: ⚠️ Induction failed at Depth 3
----
-info: Counterexample to Induction:
----
-info:  - «Test.Counter06.counterStateMachine.input@0»: Test.Counter06.Request.Fa
----
-info:  - «Test.Counter06.counterStateMachine.state@0»: (Test.Counter06.CounterState.mk
-  Test.Counter06.State.Ready
-  2
-  Test.Counter06.State.Ready
-  Test.Counter06.Request.Fa
-  3)
----
-info:  - «Test.Counter06.counterStateMachine.input@1»: Test.Counter06.Request.Fa
----
-info:  - «Test.Counter06.counterStateMachine.input@2»: Test.Counter06.Request.Tr
----
-info:  - «Test.Counter06.counterStateMachine.input@3»: Test.Counter06.Request.Fa
----
-warning: ⚠️ Failed to establish induction up to Depth 3
--/
-#guard_msgs in
+deriving instance DecidableEq for State
+
+#guard_trace kindTrace Test.Counter06.counterStateMachine Test.Counter06.Request steps 3 base 0 in
 #kind (max-depth: 3) [counterStateMachine]
 
 end Test.Counter06
