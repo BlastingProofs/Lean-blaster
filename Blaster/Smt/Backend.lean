@@ -106,14 +106,13 @@ private def findKeel : IO (String × Array String) := do
   return (cmd, #["--v2-cycle", "--interactive"])
 
 private def checkExitOutput {cfg : IO.Process.StdioConfig} (child : IO.Process.Child cfg)
-    (readOutput : IO String) (solver : Solver) : IO Unit := do
+    (readOutput : IO String) : IO Unit := do
   let output ← IO.asTask readOutput .dedicated
   let deadline := (← IO.monoMsNow) + 1000
   repeat
     if ← IO.hasFinished output then
       let trailing := (← IO.ofExcept output.get).trim
-      -- Z3 may acknowledge (exit) when :print-success is set. Keel closes stdout.
-      unless trailing.isEmpty || (solver == .z3 && trailing == "success") do
+      unless trailing.isEmpty do
         throw <| IO.userError s!"unexpected output after (exit): {trailing}"
       return
     if (← IO.monoMsNow) ≥ deadline then
@@ -140,8 +139,8 @@ def spawnSolverSession (solver : Solver) : IO SolverSession := do
         | do
           stopChild child exitStatus
           throw <| IO.userError "the SMT solver did not exit after (exit)"
-      if result == 0 then checkExitOutput child child.stdout.readToEnd solver
-      else killProcessGroup child.pid
+      if result != 0 then killProcessGroup child.pid
+      else if solver == .keel then checkExitOutput child child.stdout.readToEnd
       return result
     abort := stopChild child exitStatus
   }
